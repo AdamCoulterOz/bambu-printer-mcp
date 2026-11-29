@@ -88,7 +88,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, cloudAmsMapping2Entry, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, cloudAmsMapping2Entry, cloudAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import type { ThreeMFAmsRequirements } from "./types.js";
 import { BambuImplementation, PrinterMqttConnectionError, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
@@ -2248,13 +2248,15 @@ export class BambuPrinterMCPServer {
         const api = broker.hostname === 'cn.mqtt.bambulab.com' ? 'https://api.bambulab.cn' : ['us.mqtt.bambulab.com', 'eu.mqtt.bambulab.com'].includes(broker.hostname) ? 'https://api.bambulab.com' : undefined;
         if (!api || broker.protocol !== 'mqtts:' || broker.username || broker.password || broker.search || broker.hash || (broker.pathname && broker.pathname !== '/')) throw new Error('Unsupported signed cloud broker.');
         if (isDualNozzleModel(printModel) && (!inspection.filamentNozzleIndices || inspection.filamentNozzleIndices.length !== inspection.materials.length || inspection.filamentNozzleIndices.length > 64 || inspection.filamentNozzleIndices.some(value => value !== 0 && value !== 1))) throw new Error('Selected plate requires complete verified physical nozzle mappings.');
-        const mapped = mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))) ?? [];
+        const mapped = mapping?.map(cloudAmsMappingValue) ?? [];
         const mapped2 = (mapping ?? []).map(value => cloudAmsMapping2Entry(value, isDualNozzleModel(printModel)));
         const task = {
-          amsDetailMapping: params.ams_mapping_info ? JSON.parse(String(params.ams_mapping_info)) : [],
+          // Bambu Studio knows a single-nozzle printer's one external spool as the main virtual tray, 255.
+          amsDetailMapping: (params.ams_mapping_info ? JSON.parse(String(params.ams_mapping_info)) as Array<Record<string, unknown>> : [])
+            .map(entry => !isDualNozzleModel(printModel) && entry.ams === 254 ? {...entry, ams: 255} : entry),
           amsMapping: mapped, amsMapping2: mapped2, autoBedLeveling: studio.auto_bed_leveling,
           bedLeveling: studio.task_bed_leveling, bedType: printBedType, cfg: params.task_ext_change_assist ? '1' : '0', cover: '',
-          deviceId: devId, extrudeCaliFlag: studio.auto_flow_cali, extrudeCaliManualMode: studio.extruder_cali_manual_mode,
+          deviceId: devId, extrudeCaliFlag: studio.auto_flow_cali, ...(studio.extruder_cali_manual_mode === -1 ? {} : {extrudeCaliManualMode: studio.extruder_cali_manual_mode}),
           filamentSettingIds: [], flowCali: studio.task_flow_cali, layerInspect: studio.task_layer_inspect,
           nozzleInfos: [], ...(isDualNozzleModel(printModel) ? {nozzleMapping: inspection.filamentNozzleIndices} : {}),
           nozzleOffsetCali: studio.auto_offset_cali, oriModelId: params.origin_model_id, oriProfileId: params.origin_profile_id, sequence_id: '20001',

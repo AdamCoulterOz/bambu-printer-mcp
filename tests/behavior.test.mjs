@@ -15,7 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import JSZip from "jszip";
-import { bridgeAmsMapping2Entry, cloudAmsMapping2Entry, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue } from "../dist/ams-mapping.js";
+import { bridgeAmsMapping2Entry, cloudAmsMapping2Entry, cloudAmsMappingValue, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue } from "../dist/ams-mapping.js";
 import { buildBambuConnectImportUrl } from "../dist/bambu-connect.js";
 import {
   buildBambuNativeFanCommand,
@@ -1310,6 +1310,7 @@ test("a cloud task names an external spool by its virtual tray and slot zero", (
   assert.deepEqual(cloudAmsMapping2Entry(255, true), { amsId: 255, slotId: 0 });
   assert.deepEqual(cloudAmsMapping2Entry(5, false), { amsId: 1, slotId: 1 });
   assert.deepEqual(cloudAmsMapping2Entry(128, true), { amsId: 128, slotId: 0 });
+  assert.deepEqual([254, 255, -1, 3, 128].map(cloudAmsMappingValue), [-1, -1, -1, 3, 128]);
 });
 
 for (const model of ["h2d", "h2dpro"]) test(`${model} project_file uses official virtual-spool wire mapping and validates nozzle binding`, async () => {

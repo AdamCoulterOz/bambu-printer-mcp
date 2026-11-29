@@ -13,6 +13,11 @@ export declare function bridgeAmsMappingValue(value: number, dualNozzle?: boolea
 /** Select an external spool only from a verified physical nozzle on dual-nozzle printers. */
 export declare function externalTrayForNozzle(nozzle: number | undefined, dualNozzle?: boolean): number;
 /**
+ * The cloud task's flat amsMapping entry for one tray. Bambu Studio sends -1 for every external spool on every
+ * model (SelectMachineDialog::get_ams_mapping_result) and names the spool in amsMapping2 instead.
+ */
+export declare function cloudAmsMappingValue(value: number): number;
+/**
  * The cloud task's amsMapping2 entry for one tray. The cloud endpoint names every external spool by its
  * virtual tray with slot zero and answers HTTP 400 to any other shape, so a single-nozzle printer's one
  * external spool (254 on the flat list) is the main virtual tray, {255, 0}, as an unused position is.

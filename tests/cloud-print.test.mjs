@@ -42,6 +42,14 @@ test('a refused print task says which step the cloud refused and why',async()=>f
   const mock=o.fetcher; o.fetcher=async(url,init)=>url.endsWith('/my/task') ? new Response(JSON.stringify({code:3,error:'field "amsMapping2[0].slotId"\nis invalid',token:'secret'}),{status:400}) : mock(url,init);
   await assert.rejects(submitCloudPrint(o),error=>/returned HTTP 400 for the print task; inspect the account and printer before retrying\. The cloud answered: 3 \| field "amsMapping2\[0\]\.slotId" is invalid\.$/.test(error.message)&&!/secret/.test(error.message));
 }));
+for (const [what, answer, expected] of [
+  ['a message beside a general error', JSON.stringify({code:400,error:'Bad request',message:'field "amsMapping[0]" is invalid'}), /The cloud answered: 400 \| Bad request \| field "amsMapping\[0\]" is invalid\.$/],
+  ['a plain-text answer', 'field "deviceId" is not set', /The cloud answered: field "deviceId" is not set\.$/],
+  ['a web page, which is left out', '<html>blocked</html>', /before retrying\.$/],
+]) test(`a refused print task reports ${what}`,async()=>fixture(async(o)=>{
+  const mock=o.fetcher; o.fetcher=async(url,init)=>url.endsWith('/my/task') ? new Response(answer,{status:400}) : mock(url,init);
+  await assert.rejects(submitCloudPrint(o),expected);
+}));
 test('snapshot mismatch prevents cloud writes',async()=>fixture(async(o,events,requests)=>{
   o.sha256='0'.repeat(64); await assert.rejects(submitCloudPrint(o),/changed/); assert.equal(requests.length,0);
 }));

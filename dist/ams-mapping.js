@@ -63,6 +63,13 @@ export function externalTrayForNozzle(nozzle, dualNozzle = false) {
     throw new Error("External-spool printing requires inspected filament_map and physical_extruder_map nozzle bindings.");
 }
 /**
+ * The cloud task's flat amsMapping entry for one tray. Bambu Studio sends -1 for every external spool on every
+ * model (SelectMachineDialog::get_ams_mapping_result) and names the spool in amsMapping2 instead.
+ */
+export function cloudAmsMappingValue(value) {
+    return value === 254 || value === 255 ? -1 : value;
+}
+/**
  * The cloud task's amsMapping2 entry for one tray. The cloud endpoint names every external spool by its
  * virtual tray with slot zero and answers HTTP 400 to any other shape, so a single-nozzle printer's one
  * external spool (254 on the flat list) is the main virtual tray, {255, 0}, as an unused position is.

@@ -63,16 +63,24 @@ async function json(response) {
         throw new Error('Cloud service rejected the request.');
     return data;
 }
-/** What the cloud said about a refused request: its code and message only, shortened and made plain text. */
+/** What the cloud said about a refused request: its code and messages only, shortened and made plain text. */
 async function refusalDetail(response) {
+    const plain = (value) => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) : '';
     try {
         const text = (await response.text()).slice(0, 4096);
-        const body = JSON.parse(text);
+        let body;
+        // A missing or mistyped field is answered in plain text, such as: field "amsMapping2[0].amsId" is not set
+        try {
+            body = JSON.parse(text);
+        }
+        catch {
+            const said = /^[^<{[]/.test(text.trim()) ? plain(text) : '';
+            return said ? ` The cloud answered: ${said}.` : '';
+        }
         if (!body || typeof body !== 'object' || Array.isArray(body))
             return '';
         const data = body;
-        const plain = (value) => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) : '';
-        const parts = [plain(data.code), plain(data.error) || plain(data.message), plain(data.detail)].filter(Boolean);
+        const parts = [...new Set(['code', 'error', 'message', 'msg', 'detail', 'details', 'reason'].map(key => plain(data[key])).filter(Boolean))];
         return parts.length ? ` The cloud answered: ${parts.join(' | ')}.` : '';
     }
     catch {
