@@ -12,6 +12,12 @@ export BAMBU_TOKEN_FILE='/run/bambu-secrets/printer-access-token'
 # its own 0600 file in the secrets mount, never in this list.
 # export BAMBU_PRINTER_NAME='__SET_DEFAULT_PRINTER_NAME__'
 # export BAMBU_PRINTERS_FILE='/run/bambu-secrets/printers.json'
+# Optional print queue (README: Print queue). The token is its own 0600 file in
+# the secrets mount: a Home Assistant long-lived access token.
+# export BAMBU_QUEUE_DIR='/home/node/.local/state/bambu-printer-mcp/queue'
+# export BAMBU_QUEUE_HA_URL='__SET_HOME_ASSISTANT_URL__'
+# export BAMBU_QUEUE_HA_TOKEN_FILE='/run/bambu-secrets/home-assistant-token'
+# export BAMBU_QUEUE_HA_NOTIFY='__SET_NOTIFY_SERVICE__'
 export BAMBU_PRINTER_TLS_CA_FILE='/run/bambu-secrets/printer-tls-cas.pem'
 export BAMBU_RESUME_STATE_DIR='/home/node/.config/bambu-printer-mcp/resume'
 export BAMBU_SIGNED_CONTROLS='true'
