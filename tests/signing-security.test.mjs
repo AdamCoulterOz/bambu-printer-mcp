@@ -78,6 +78,8 @@ test('device identity and independent trust fail closed', async () => {
   // A chain supplied in a reply is untrusted; a separate CA must verify it.
   openssl(['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'other.key', '-out', 'other.pem', '-days', '10', '-subj', '/CN=Other Device CA', '-addext', 'basicConstraints=critical,CA:true', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], f.dir);
   await assert.rejects(validateDeviceMaterial(f.device, utf8(join(f.dir, 'other.pem')), 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
+  // The failure says why, and who issued the printer's certificate, in public words only.
+  await assert.rejects(validateDeviceMaterial(f.device, utf8(join(f.dir, 'other.pem')), 'SERIAL1234', Date.now()), error => /^error \d+ at \d depth lookup: .+ \| issuer .+ \| \d certificates? sent$/.test(error.detail) && !/BEGIN|[+/=]{2}/.test(error.detail));
   openssl(['ca', '-gencrl', '-config', 'ca.cnf', '-cert', 'other.pem', '-keyfile', 'other.key', '-out', 'other.crl'], f.dir);
   await assert.rejects(app('app', utf8(join(f.dir, 'other.crl'))), /SIGNING_PKI_VERIFICATION_FAILED/, 'a CRL for another issuer cannot cover the pinned leaf');
   const crlDer = Buffer.from(f.crl.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''), 'base64');

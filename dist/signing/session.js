@@ -122,6 +122,8 @@ export class SigningSession {
                 this.device = undefined;
                 this.state = 'BLOCKED';
                 this.reason = error instanceof SigningError ? error.code : 'SIGNING_DEVICE_CERT_INVALID';
+                if (error instanceof SigningError && error.detail)
+                    this.printerSaid = error.detail;
             }
             return false;
         }

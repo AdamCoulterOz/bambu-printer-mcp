@@ -12,7 +12,8 @@ import { TextDecoder } from 'node:util';
 
 export const APP_CA_SHA256 = '0569df45e97c9e5b3ea1eaa0c73b0d1f65f33579f1542870ec5845a134747978';
 export class SigningError extends Error {
-  constructor(public readonly code: string) { super(code); this.name = 'SigningError'; }
+  /** detail: public diagnostic words only (a verification error, an issuer name); never key material. */
+  constructor(public readonly code: string, public readonly detail?: string) { super(code); this.name = 'SigningError'; }
 }
 export const fail = (code: string): never => { throw new SigningError(code); };
 const MAX_PEM = 128 * 1024;
@@ -41,8 +42,10 @@ function validUntil(certificate: X509Certificate, now: number): number {
 }
 async function openssl(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('openssl', args, { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '/dev/null' } }, (error, stdout) => {
-      if (error) reject(new SigningError('SIGNING_PKI_VERIFICATION_FAILED')); else resolve(stdout);
+    execFile('openssl', args, { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '/dev/null' } }, (error, stdout, stderr) => {
+      // OpenSSL's own reason line, such as: error 20 at 0 depth lookup: unable to get local issuer certificate
+      const said = /error \d+ at \d+ depth lookup: [^\n]*/.exec(String(stderr ?? ''))?.[0].replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (error) reject(new SigningError('SIGNING_PKI_VERIFICATION_FAILED', said)); else resolve(stdout);
     });
   });
 }
@@ -213,7 +216,13 @@ export async function validateDeviceMaterial(chainPem: string, trustPem: string,
     const ca = await put(dir, 'trust.pem', trust.join('')), leafPath = await put(dir, 'leaf.pem', pems[0]);
     const args = [...verifyArgs(now), '-trusted', ca];
     if (pems.length > 1) args.push('-untrusted', await put(dir, 'chain.pem', pems.slice(1).join('')));
-    await openssl([...args, leafPath]);
+    try { await openssl([...args, leafPath]); }
+    catch (error) {
+      // Names which authority issued the printer's certificate, so a missing trust entry can be told from a malformed one.
+      const issuer = (/(?:^|\n)CN=([^\n]*)/.exec(leaf.issuer)?.[1] ?? '').replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const said = [error instanceof SigningError ? error.detail : '', issuer ? `issuer ${issuer}` : '', `${pems.length} certificate${pems.length === 1 ? '' : 's'} sent`].filter(Boolean).join(' | ');
+      throw new SigningError('SIGNING_PKI_VERIFICATION_FAILED', said);
+    }
   });
   return { publicKey: leaf.publicKey, notBefore: Math.max(...[...certificates, ...trust.map(cert)].map(c => Date.parse(c.validFrom))), expiresAt };
 }

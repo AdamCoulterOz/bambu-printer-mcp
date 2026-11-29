@@ -6,7 +6,7 @@ export type SigningReadiness = {
     state: 'DISCONNECTED' | 'INSTALLING' | 'READY' | 'BLOCKED';
     reason: string;
     expiresAt?: string;
-    /** The printer's own result and reason words when it refused the certificate install; never certificate or key material. */
+    /** The printer's own result and reason words when it refused the certificate install, or why its certificate failed verification; never key material. */
     printerSaid?: string;
 };
 export type CommandInput = Omit<PrintCommand, 'sequence_id'> & {

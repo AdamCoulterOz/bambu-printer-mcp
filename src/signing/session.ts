@@ -4,7 +4,7 @@ import { SequenceStore } from './sequence.js';
 
 export type ConnectionGeneration = string | number;
 export type SigningReadiness = { state: 'DISCONNECTED' | 'INSTALLING' | 'READY' | 'BLOCKED'; reason: string; expiresAt?: string;
-  /** The printer's own result and reason words when it refused the certificate install; never certificate or key material. */
+  /** The printer's own result and reason words when it refused the certificate install, or why its certificate failed verification; never key material. */
   printerSaid?: string };
 export type CommandInput = Omit<PrintCommand, 'sequence_id'> & { command: PrintCommand['command']; sequence_id?: string };
 /** Internal session; production callers obtain it through createSigningSession.
@@ -78,7 +78,7 @@ export class SigningSession {
       if (this.now() >= pending.deadline) return fail('SIGNING_INSTALL_TIMEOUT');
       this.device = device; this.materialExpiry = Math.min(this.app.expiresAt, device.expiresAt); this.alive(); this.state = 'READY'; this.reason = 'SIGNING_READY'; return true;
     } catch (error) {
-      if (this.epoch === pending.epoch) { this.device = undefined; this.state = 'BLOCKED'; this.reason = error instanceof SigningError ? error.code : 'SIGNING_DEVICE_CERT_INVALID'; }
+      if (this.epoch === pending.epoch) { this.device = undefined; this.state = 'BLOCKED'; this.reason = error instanceof SigningError ? error.code : 'SIGNING_DEVICE_CERT_INVALID'; if (error instanceof SigningError && error.detail) this.printerSaid = error.detail; }
       return false;
     }
   }
