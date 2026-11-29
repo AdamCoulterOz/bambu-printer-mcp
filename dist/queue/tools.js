@@ -68,7 +68,7 @@ export const queueTools = [
     },
     {
         name: "queue_list",
-        description: "Show the print queues: for each printer its status (empty, paused, waiting_for_printer, waiting_for_you, starting, printing, needs_attention), every job with its copies, filaments and state, the setup steps the person has been asked to do, and due maintenance. Reads this server's queue only.",
+        description: "Show the print queues: for each printer its status (empty, printer_busy when nothing is queued but the printer is running a print started elsewhere, paused, waiting_for_printer, waiting_for_you, starting, printing, needs_attention), every job with its copies, filaments and state, the setup steps the person has been asked to do, and due maintenance. Reads this server's queue only.",
         inputSchema: { type: "object", additionalProperties: false, properties: {
                 printer: { type: "string", description: "Only this printer, by name or serial." },
                 include_history: { type: "boolean", description: "Also return recently finished and removed jobs." },

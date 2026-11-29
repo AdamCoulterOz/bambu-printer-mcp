@@ -57,6 +57,8 @@ export declare class QueueDispatcher {
     private readonly log;
     private readonly locks;
     private readonly starting;
+    /** Each printer's state as last read, for display: it also shows a print the queue did not start. */
+    private readonly seen;
     private readonly published;
     private timer;
     private ticking;

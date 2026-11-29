@@ -13,6 +13,8 @@ export class QueueDispatcher {
         this.log = log;
         this.locks = new Map();
         this.starting = new Set();
+        /** Each printer's state as last read, for display: it also shows a print the queue did not start. */
+        this.seen = new Map();
         this.published = new Map();
     }
     now() { return this.ports.now?.() ?? Date.now(); }
@@ -52,6 +54,15 @@ export class QueueDispatcher {
     async tickPrinter(printer) {
         const queue = this.store.read().printers[printer.serial];
         const head = queue?.jobs[0];
+        // Read on every pass, also with nothing queued, so the queue can say the printer is busy with a print of its own.
+        let status;
+        try {
+            status = await this.ports.status(printer);
+        }
+        catch {
+            status = undefined;
+        }
+        this.seen.set(printer.serial, status?.state ?? null);
         if (!head)
             return this.publish(printer);
         if (head.state === "starting" && !this.starting.has(head.id)) {
@@ -62,13 +73,8 @@ export class QueueDispatcher {
         // A paused queue asks for and starts nothing more, but a copy already sent is still watched to its end.
         if (head.state !== "printing" && (queue.paused || head.state !== "queued"))
             return this.publish(printer);
-        let status;
-        try {
-            status = await this.ports.status(printer);
-        }
-        catch {
+        if (!status)
             return this.publish(printer);
-        }
         const free = status.state !== null && FREE_STATES.has(status.state);
         if (head.state === "queued") {
             if (free)
@@ -222,6 +228,7 @@ export class QueueDispatcher {
             let status;
             try {
                 status = await this.ports.status(printer);
+                this.seen.set(printer.serial, status.state);
             }
             catch (error) {
                 return refuse(`${printer.name} could not be reached.`, { kind: "printer_check", text: `The printer could not be reached: ${short(error instanceof Error ? error.message : "no answer", 200)}` }, null);
@@ -397,10 +404,14 @@ export class QueueDispatcher {
     snapshot(printer, state = this.store.read()) {
         const queue = state.printers[printer.serial] ?? { paused: false, jobs: [] };
         const head = queue.jobs[0];
-        const status = !head ? "empty" : queue.paused ? "paused"
+        const printerState = this.seen.get(printer.serial) ?? null;
+        // With nothing queued, a printer that is not idle is printing something the queue did not start.
+        const status = !head ? (printerState !== null && !FREE_STATES.has(printerState) ? "printer_busy" : "empty") : queue.paused ? "paused"
             : head.state === "queued" ? "waiting_for_printer" : head.state === "awaiting_setup" ? "waiting_for_you" : head.state;
         return {
             printer: printer.name, serial: printer.serial, model: printer.model, status, paused: queue.paused,
+            // The printer's own reported state when last read (RUNNING, IDLE, FINISH, ...); null when it could not be read.
+            printer_state: printerState,
             jobs: queue.jobs.length,
             copies_remaining: queue.jobs.reduce((sum, job) => sum + job.quantity - job.completed, 0),
             current: head ? { id: head.id, name: head.name, project: head.project, plate_index: head.plate_index, copy: Math.min(head.completed + 1, head.quantity), quantity: head.quantity, state: head.state, detail: head.detail } : null,

@@ -309,6 +309,22 @@ test("lowering a job's quantity to what is already printed finishes it", async t
   assert.equal(world.prints.length, 0);
 });
 
+test("a print the queue did not start shows as the printer being busy", async t => {
+  const { dispatcher, world, printer, store } = await harness(t, [], { state: "RUNNING" });
+  await dispatcher.tick();
+  assert.deepEqual([world.published.at(-1).status, world.published.at(-1).printer_state], ["printer_busy", "RUNNING"]);
+  world.state = "FINISH"; await dispatcher.tick();
+  assert.deepEqual([world.published.at(-1).status, world.published.at(-1).printer_state], ["empty", "FINISH"]);
+  // A queued job waits for the other print, and the snapshot still says what the printer is doing.
+  world.state = "RUNNING";
+  await store.update(state => { queueFor(state, printer.serial).jobs.push(job("a")); });
+  await dispatcher.tick();
+  assert.deepEqual([dispatcher.snapshot(printer).status, dispatcher.snapshot(printer).printer_state], ["waiting_for_printer", "RUNNING"]);
+  assert.equal(world.notes.length, 0);
+  world.state = "OFFLINE"; await dispatcher.tick();
+  assert.equal(dispatcher.snapshot(printer).printer_state, null);
+});
+
 test("phone buttons and Home Assistant commands drive the queue", async t => {
   const { dispatcher, world, head } = await harness(t, [job("a")]);
   await dispatcher.tick();
