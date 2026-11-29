@@ -18,7 +18,11 @@ export interface QueueToolPorts {
     sha256: string; nozzle_diameters: number[]; materials: string[]; bed_type: string | null; minutes: number | null; grams: number | null;
     /** The physical nozzle each project filament position was sliced for, when the file binds them. */
     filament_nozzles: number[] | null;
+    /** The nozzle material and flow variant each nozzle was sliced for, and which physical nozzles the plate uses. */
+    nozzle_types?: string[] | null; nozzle_flows?: string[] | null; used_nozzles?: number[] | null;
   }>;
+  /** The nozzles the printer reports fitted right now, read fresh; throws when the printer cannot be read. */
+  fitted?(printer: PrinterRef): Promise<FittedNozzle[]>;
   /** The plate's filaments in the order print_3mf's ams_slots takes them. */
   filaments(filePath: string, plateIndex: number): Promise<Array<Omit<QueueFilament, "label">>>;
   filamentLabel(filament: Omit<QueueFilament, "label">): string;
@@ -27,6 +31,37 @@ export interface QueueToolPorts {
   presetName(model: string): ((nozzle: string) => string) | undefined;
   live(printer: PrinterRef): Promise<{ state: string | null; nozzles: number[] | null; trays: LoadedTray[] }>;
   librarySpools(): Promise<Array<Record<string, any>> | null>;
+}
+
+export interface FittedNozzle { index: number; diameter: number; type?: string; flow?: string }
+const NOZZLE_WORDS: Record<string, string> = { stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide", brass: "brass",
+  standard: "standard flow", highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow" };
+const nozzleWord = (value: string | undefined) => value ? NOZZLE_WORDS[value] ?? value : "unknown";
+const nozzleKey = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+
+/**
+ * Refuses a job sliced for a nozzle material or flow variant the printer does not have fitted, the same
+ * comparison print_3mf makes before a print, so the job is turned away when it is added and not after the
+ * person has prepared the printer. A nozzle of another size is left to the hotend swap step: what the
+ * swapped-in hotend is made of is only known once it is fitted, and print_3mf checks it then.
+ */
+export function assertNozzlesFit(printerName: string, job: { nozzle_diameters: number[]; nozzle_types?: string[] | null; nozzle_flows?: string[] | null; used_nozzles?: number[] | null }, fitted: FittedNozzle[]): void {
+  const broadcast = !job.used_nozzles && job.nozzle_diameters.length === 1 && fitted.length > 1;
+  const indices = job.used_nozzles ?? (broadcast ? fitted.map(nozzle => nozzle.index) : job.nozzle_diameters.map((_, index) => index));
+  indices.forEach((index, position) => {
+    const at = broadcast ? 0 : position;
+    const nozzle = fitted.find(entry => entry.index === index);
+    const diameter = job.nozzle_diameters[at];
+    if (!nozzle || diameter === undefined || Math.abs(nozzle.diameter - diameter) > 0.0001) return;
+    const side = fitted.length < 2 ? "nozzle" : index === 0 ? "right nozzle" : index === 1 ? "left nozzle" : `nozzle ${index}`;
+    for (const [wanted, has, what] of [[job.nozzle_types?.[at], nozzle.type, "nozzle"], [job.nozzle_flows?.[at], nozzle.flow, "flow"]] as const) {
+      if (wanted === undefined || wanted === null) continue;
+      if (nozzleKey(wanted) === has) continue;
+      throw new QueueError(what === "nozzle"
+        ? `It was sliced for a ${nozzleWord(nozzleKey(wanted))} ${diameter} mm nozzle, but ${printerName}'s ${side} reports ${nozzleWord(has)}. Slice it for the nozzle that is fitted, or fit and refresh the right one first.`
+        : `It was sliced for a ${nozzleWord(nozzleKey(wanted))} nozzle, but ${printerName}'s ${side} reports ${nozzleWord(has)}. Slice it for the nozzle that is fitted, or fit and refresh the right one first.`);
+    }
+  });
 }
 
 const BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"];
@@ -76,7 +111,7 @@ export const queueTools: Tool[] = [
   },
   {
     name: "queue_add",
-    description: "Add sliced plates to a printer's queue. Each job is one plate of one sliced 3MF, printed quantity times; pass several jobs to queue several plates, from one project or many. Slice first: every job's file is inspected here against the target printer's model and limits, and against the hotends and plates recorded as owned, and a file that fails is refused. The printer does not have to be set up for the job now. When the job reaches the front, the queue tells the person what to load, fit and clear, waits for them to confirm, checks the printer fresh and starts the print. Adding a job starts nothing.",
+    description: "Add sliced plates to a printer's queue. Each job is one plate of one sliced 3MF, printed quantity times; pass several jobs to queue several plates, from one project or many. Slice first: every job's file is inspected here against the target printer's model and limits, against the hotends and plates recorded as owned, and against the nozzle material and flow variant the printer reports fitted right now, and a file that fails any of these is refused; so is a job whose printer cannot be read. Filaments and the bed do not have to be ready yet. When the job reaches the front, the queue tells the person what to load, fit and clear, waits for them to confirm, checks the printer fresh and starts the print. Adding a job starts nothing.",
     inputSchema: { type: "object", additionalProperties: false, required: ["jobs"], properties: {
       printer: printerArg,
       at_front: { type: "boolean", description: "Put these jobs ahead of the waiting ones (never ahead of one that is printing). Default false: add to the back." },
@@ -301,6 +336,12 @@ export class QueueTools {
     const filaments = await this.ports.filaments(source.file_path, plateIndex);
     if (!filaments.length) throw new QueueError(`${source.filename} plate ${plateIndex} declares no filaments.`);
     assertOwned(this.queue.store.read().equipment[printer.serial], printer.name, inspection.nozzle_diameters, inspection.bed_type);
+    if (this.ports.fitted && (inspection.nozzle_types?.length || inspection.nozzle_flows?.length)) {
+      let fitted: FittedNozzle[];
+      try { fitted = await this.ports.fitted(printer); }
+      catch { throw new QueueError(`${printer.name} could not be read, so the job could not be checked against its fitted nozzles. Add it again when the printer is on and connected.`); }
+      assertNozzlesFit(printer.name, inspection, fitted);
+    }
     return {
       sha256: inspection.sha256,
       setup: { model: printer.model, nozzle_diameters: inspection.nozzle_diameters, bed_type: inspection.bed_type, materials: inspection.materials,

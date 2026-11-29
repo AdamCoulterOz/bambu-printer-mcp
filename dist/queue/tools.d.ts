@@ -19,7 +19,13 @@ export interface QueueToolPorts {
         grams: number | null;
         /** The physical nozzle each project filament position was sliced for, when the file binds them. */
         filament_nozzles: number[] | null;
+        /** The nozzle material and flow variant each nozzle was sliced for, and which physical nozzles the plate uses. */
+        nozzle_types?: string[] | null;
+        nozzle_flows?: string[] | null;
+        used_nozzles?: number[] | null;
     }>;
+    /** The nozzles the printer reports fitted right now, read fresh; throws when the printer cannot be read. */
+    fitted?(printer: PrinterRef): Promise<FittedNozzle[]>;
     /** The plate's filaments in the order print_3mf's ams_slots takes them. */
     filaments(filePath: string, plateIndex: number): Promise<Array<Omit<QueueFilament, "label">>>;
     filamentLabel(filament: Omit<QueueFilament, "label">): string;
@@ -37,6 +43,24 @@ export interface QueueToolPorts {
     }>;
     librarySpools(): Promise<Array<Record<string, any>> | null>;
 }
+export interface FittedNozzle {
+    index: number;
+    diameter: number;
+    type?: string;
+    flow?: string;
+}
+/**
+ * Refuses a job sliced for a nozzle material or flow variant the printer does not have fitted, the same
+ * comparison print_3mf makes before a print, so the job is turned away when it is added and not after the
+ * person has prepared the printer. A nozzle of another size is left to the hotend swap step: what the
+ * swapped-in hotend is made of is only known once it is fitted, and print_3mf checks it then.
+ */
+export declare function assertNozzlesFit(printerName: string, job: {
+    nozzle_diameters: number[];
+    nozzle_types?: string[] | null;
+    nozzle_flows?: string[] | null;
+    used_nozzles?: number[] | null;
+}, fitted: FittedNozzle[]): void;
 export declare const queueTools: Tool[];
 export declare const isQueueTool: (name: string) => boolean;
 export declare class QueueTools {

@@ -444,3 +444,33 @@ test("the server offers the queue tools, keeps equipment and refuses a file that
   assert.equal((await call("queue_confirm_ready")).error, true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(queueDir, "queue.json"), "utf8")).equipment["039TEST"].accessories[0].name, "Bambu glue stick");
 });
+
+test("a job sliced for a nozzle the printer does not have fitted is refused when it is added", async t => {
+  const { assertNozzlesFit } = await import("../dist/queue/tools.js");
+  const x2d = [{ index: 0, diameter: 0.4, type: "stainlesssteel", flow: "standard" }, { index: 1, diameter: 0.4, type: "hardenedsteel", flow: "standard" }];
+  const job = extra => ({ nozzle_diameters: [0.4, 0.4], used_nozzles: [0, 1], ...extra });
+  assert.doesNotThrow(() => assertNozzlesFit("X2D", job({ nozzle_types: ["stainless_steel", "hardened_steel"], nozzle_flows: ["Standard", "Standard"] }), x2d));
+  assert.throws(() => assertNozzlesFit("X2D", job({ nozzle_types: ["hardened_steel", "hardened_steel"] }), x2d), /sliced for a hardened steel 0\.4 mm nozzle, but X2D's right nozzle reports stainless steel/);
+  assert.throws(() => assertNozzlesFit("X2D", job({ nozzle_flows: ["Standard", "High Flow"] }), x2d), /sliced for a high flow nozzle, but X2D's left nozzle reports standard flow/);
+  // A nozzle whose type the printer does not report cannot be confirmed, exactly as at print time.
+  assert.throws(() => assertNozzlesFit("A1", { nozzle_diameters: [0.4], nozzle_types: ["stainless_steel"] }, [{ index: 0, diameter: 0.4 }]), /A1's nozzle reports unknown/);
+  // Another size is the hotend swap step's business; its material is checked once it is fitted.
+  assert.doesNotThrow(() => assertNozzlesFit("A1", { nozzle_diameters: [0.6], nozzle_types: ["hardened_steel"] }, [{ index: 0, diameter: 0.4, type: "stainlesssteel" }]));
+  // One declared nozzle on a two-nozzle printer has to match both, as print_3mf requires.
+  assert.throws(() => assertNozzlesFit("X2D", { nozzle_diameters: [0.4], nozzle_types: ["stainless_steel"] }, x2d), /left nozzle reports hardened steel/);
+
+  const { dispatcher, store } = await harness(t, []);
+  const dir = tempDir(t);
+  const file = path.join(dir, "part.gcode.3mf"); fs.writeFileSync(file, "sliced");
+  let fitted = async () => [{ index: 0, diameter: 0.4, type: "stainlesssteel", flow: "standard" }];
+  const tools = new QueueTools(dispatcher, {
+    inspect: async () => ({ sha256: "a".repeat(64), nozzle_diameters: [0.4], materials: ["PLA"], bed_type: "Textured PEI Plate", minutes: 10, grams: 5, filament_nozzles: null, nozzle_types: ["hardened_steel"], nozzle_flows: ["Standard"], used_nozzles: [0] }),
+    filaments: async () => [{ position: 0, tray_info_idx: "GFA00", type: "PLA", color: "FFFFFF" }], filamentLabel: () => "PLA", fitted: printer => fitted(printer),
+  }, () => [{ name: "A1", serial: "039TEST", model: "a1" }]);
+  await assert.rejects(tools.handle("queue_add", { jobs: [{ file_path: file }] }), /was refused for A1: It was sliced for a hardened steel 0\.4 mm nozzle/);
+  fitted = async () => { throw new Error("offline"); };
+  await assert.rejects(tools.handle("queue_add", { jobs: [{ file_path: file }] }), /A1 could not be read, so the job could not be checked/);
+  assert.equal(store.read().printers["039TEST"]?.jobs.length ?? 0, 0, "nothing unchecked is queued");
+  fitted = async () => [{ index: 0, diameter: 0.4, type: "hardenedsteel", flow: "standard" }];
+  assert.equal((await tools.handle("queue_add", { jobs: [{ file_path: file }] })).added.length, 1);
+});

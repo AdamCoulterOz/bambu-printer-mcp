@@ -123,7 +123,7 @@ export interface PrinterStateRequirements {
   nozzleTypes?: string[];
   nozzleFlows?: string[];
 }
-interface ReportedNozzle { index: number; diameter: number; type?: string; flow?: string }
+export interface ReportedNozzle { index: number; diameter: number; type?: string; flow?: string }
 interface ReportedFilament { position: number; material: string; trayIndex: number; nozzleMin?: number; nozzleMax?: number }
 export interface ValidatedPrinterState { model: string; reportedNozzles: ReportedNozzle[]; filaments: ReportedFilament[] }
 
@@ -161,7 +161,8 @@ export function isFinishedIdleJob(raw: Record<string, any>, model: string): bool
     finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-const token = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+export const nozzleToken = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+const token = nozzleToken;
 function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
   const text = String(value ?? "");
   if (/^H[A-Z]\d\d/i.test(text)) {
@@ -210,7 +211,8 @@ function logUnchippedNozzles(raw: Record<string, any>, serial: string): void {
   }
 }
 
-function reportedNozzles(raw: Record<string,any>): ReportedNozzle[] {
+/** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
+export function reportedNozzles(raw: Record<string,any>): ReportedNozzle[] {
   const info = raw.device?.nozzle?.info;
   const output: ReportedNozzle[] = [];
   if (Array.isArray(info)) {

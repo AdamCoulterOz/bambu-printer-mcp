@@ -63,7 +63,7 @@ import { resolveStudioPrintOptions, usedNozzleCount } from "./studio-print-optio
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
-import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
+import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, reportedNozzles, validatePrinterState } from "./safety/printer-state.js";
 import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot } from "./slicer/profile-flatten.js";
@@ -1435,6 +1435,9 @@ export class BambuPrinterMCPServer {
                 return { sha256: String(inspection.sha256 ?? receipt.artifact?.sha256 ?? ""), nozzle_diameters: Array.isArray(inspection.nozzleDiameters) ? inspection.nozzleDiameters.map(Number) : [],
                     materials: Array.isArray(inspection.materials) ? inspection.materials.map(String) : [], bed_type: typeof inspection.bedType === "string" ? inspection.bedType : null,
                     filament_nozzles: Array.isArray(inspection.filamentNozzleIndices) ? inspection.filamentNozzleIndices.map(Number) : null,
+                    nozzle_types: Array.isArray(inspection.nozzleTypes) ? inspection.nozzleTypes.map(String) : null,
+                    nozzle_flows: Array.isArray(inspection.nozzleFlows) ? inspection.nozzleFlows.map(String) : null,
+                    used_nozzles: Array.isArray(inspection.usedNozzleIndices) ? inspection.usedNozzleIndices.map(Number) : null,
                     minutes: typeof seconds === "number" ? Math.round(seconds / 60) : null, grams: typeof grams === "number" ? Math.round(grams * 10) / 10 : null };
             },
             filaments: async (filePath, plateIndex) => (await analyze3MFAmsRequirements(filePath, plateIndex)).filaments.map(filament => ({
@@ -1451,6 +1454,15 @@ export class BambuPrinterMCPServer {
             },
             presetName: model => BAMBU_MODEL_PRESETS[model],
             live: async (printer) => ({ ...(await this.queueLive(printer)), trays: await this.queueTrays(printer) }),
+            fitted: async (printer) => {
+                const status = await this.readOwnTool("get_printer_status", { printer: printer.serial, detail: "full", fresh: true });
+                if (status.connected === false || !status.raw || typeof status.raw !== "object")
+                    throw new Error("The printer could not be read.");
+                const nozzles = reportedNozzles(status.raw);
+                if (!nozzles.length)
+                    throw new Error("The printer reported no nozzles.");
+                return nozzles;
+            },
             librarySpools: () => this.queueLibrary(),
         }, () => this.queuePrinters());
     }
