@@ -277,8 +277,10 @@ export async function validateDeviceMaterial(chainPem, trustPem, serial, now) {
         fail('SIGNING_DEVICE_IDENTITY_MISMATCH');
     if (trust.map(cert).some(c => !c.ca))
         fail('SIGNING_DEVICE_TRUST_INVALID');
+    // No key usage is required of a printer's leaf: an A1's carries none for encipherment, and Bambu Studio
+    // encrypts to whatever key the printer presents. The printer is identified by its chain to the separately
+    // configured device trust and by a common name equal to its serial.
     rsa(leaf.publicKey);
-    requireUsage(leaf, 32);
     const expiresAt = Math.min(...[...certificates, ...trust.map(cert)].map(c => validUntil(c, now)));
     await workspace(async (dir) => {
         const ca = await put(dir, 'trust.pem', trust.join('')), leafPath = await put(dir, 'leaf.pem', pems[0]);

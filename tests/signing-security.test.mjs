@@ -213,7 +213,7 @@ test('first setup chooses a random bounded starting point, then persists and ref
   await assert.rejects(run(process.execPath, ['scripts/signing-setup.mjs', directory]), /SIGNING_SETUP_FAILED/);
   assert.equal(await new SequenceStore(directory).next(), String(initial + 2));
 });
-test('device path validation enforces CA path-length constraints and leaf key usage', async () => {
+test('device path validation enforces CA path-length constraints and the leaf identity', async () => {
   f.put('intermediate.ext', 'basicConstraints=critical,CA:true,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
   openssl(['req', '-new', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'intermediate.key', '-out', 'intermediate.csr', '-subj', '/CN=Forbidden Subordinate CA'], f.dir);
   openssl(['x509', '-req', '-in', 'intermediate.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '0x2001', '-days', '10', '-extfile', 'intermediate.ext', '-out', 'intermediate.pem'], f.dir);
@@ -221,9 +221,12 @@ test('device path validation enforces CA path-length constraints and leaf key us
   openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'intermediate.pem', '-CAkey', 'intermediate.key', '-set_serial', '0x2002', '-days', '10', '-extfile', 'nested.ext', '-out', 'nested.pem'], f.dir);
   const chain = utf8(join(f.dir, 'nested.pem')) + utf8(join(f.dir, 'intermediate.pem'));
   await assert.rejects(validateDeviceMaterial(chain, f.ca, 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
-  // App leaf is RSA but lacks device field-encryption usage; a matching CN alone
-  // must not substitute for the separately checked key constraint.
-  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'app.pem')), f.ca, 'Signing Application', Date.now()), /SIGNING_KEY_USAGE_REQUIRED/);
+  // A printer's leaf is not asked for a key usage (an A1's has none for encipherment); its chain and its
+  // serial as common name identify it, so a leaf with the wrong name or outside the trust is still refused.
+  f.put('plain.ext', 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
+  openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '0x2003', '-days', '10', '-extfile', 'plain.ext', '-out', 'plain.pem'], f.dir);
+  assert.equal((await validateDeviceMaterial(utf8(join(f.dir, 'plain.pem')), f.ca, 'SERIAL1234', Date.now())).publicKey.asymmetricKeyType, 'rsa');
+  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'plain.pem')), f.ca, 'OTHERSERIAL', Date.now()), /SIGNING_DEVICE_IDENTITY_MISMATCH/);
 });
 test('a process killed while owning the stable flock inode releases the next reservation', async () => {
   const directory = await counterDirectory('counter-held-lock');
