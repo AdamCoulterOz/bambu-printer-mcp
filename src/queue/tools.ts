@@ -16,6 +16,8 @@ export interface QueueToolPorts {
   /** inspect_print_file for the printer's model; throws with the refusal when the file does not pass. */
   inspect(filePath: string, model: string, plateIndex: number): Promise<{
     sha256: string; nozzle_diameters: number[]; materials: string[]; bed_type: string | null; minutes: number | null; grams: number | null;
+    /** The physical nozzle each project filament position was sliced for, when the file binds them. */
+    filament_nozzles: number[] | null;
   }>;
   /** The plate's filaments in the order print_3mf's ams_slots takes them. */
   filaments(filePath: string, plateIndex: number): Promise<Array<Omit<QueueFilament, "label">>>;
@@ -101,7 +103,7 @@ export const queueTools: Tool[] = [
   },
   {
     name: "queue_edit",
-    description: "Change one queued job: its quantity, its place in the queue, or the sliced file it prints (a new slice is inspected exactly as queue_add does, for example after slicing again for different filament). remove takes the job out of the queue. A job that is starting or printing can only have its quantity changed. Sends nothing to a printer.",
+    description: "Change one queued job: its quantity (a job whose new quantity is already printed is finished and leaves the queue), its place in the queue, or the sliced file it prints (a new slice is inspected exactly as queue_add does, for example after slicing again for different filament). remove takes the job out of the queue. A job that is starting or printing can only have its quantity changed. Sends nothing to a printer.",
     inputSchema: { type: "object", additionalProperties: false, required: ["job_id"], properties: {
       job_id: { type: "string", description: "The job, from queue_list." },
       quantity: { type: "integer", minimum: 1, maximum: MAX_QUANTITY, description: "New total number of copies; not below the copies already printed." },
@@ -175,7 +177,7 @@ export class QueueTools {
     return found;
   }
 
-  async handle(name: string, args: Record<string, any>): Promise<Record<string, unknown>> {
+  async handle(name: string, args: Record<string, any>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     switch (name) {
       case "get_print_capabilities": return this.capabilities(args);
       case "printer_equipment": return this.equipment(args);
@@ -183,7 +185,7 @@ export class QueueTools {
       case "queue_add": return this.add(args);
       case "queue_list": return this.list(args);
       case "queue_edit": return this.edit(args);
-      case "queue_confirm_ready": return { ...(await this.queue.confirm(text(args.printer), { useLoaded: args.use_loaded === true })) };
+      case "queue_confirm_ready": return { ...(await this.queue.confirm(text(args.printer), { useLoaded: args.use_loaded === true, signal })) };
       case "queue_control": return this.queue.control(text(args.printer), String(args.action ?? ""));
       default: throw new QueueError(`Unknown queue tool ${name}.`);
     }
@@ -302,7 +304,10 @@ export class QueueTools {
     return {
       sha256: inspection.sha256,
       setup: { model: printer.model, nozzle_diameters: inspection.nozzle_diameters, bed_type: inspection.bed_type, materials: inspection.materials,
-        filaments: filaments.map(filament => ({ ...filament, label: this.ports.filamentLabel(filament) })),
+        filaments: filaments.map(filament => {
+          const nozzle = inspection.filament_nozzles?.[filament.position];
+          return { ...filament, label: this.ports.filamentLabel(filament), nozzle: nozzle === 0 || nozzle === 1 ? nozzle : null };
+        }),
         estimate: { minutes: inspection.minutes, grams: inspection.grams } },
     };
   }
@@ -390,7 +395,7 @@ export class QueueTools {
     const plateIndex = integer(args.plate_index, 0, 0, 999, "plate_index");
     if (replacement) checked = await this.check(printer, replacement, plateIndex);
     const kept = replacement && checked ? store.keepFile(located.job.id, replacement.file_path, `r${newId(2)}-${replacement.filename}`, checked.sha256) : undefined;
-    let removed = false;
+    let removed = false, finished = false;
     const view = await store.update(state => {
       const found = findJob(state, located.job.id);
       if (!found) throw new QueueError("That job is no longer queued.");
@@ -401,6 +406,11 @@ export class QueueTools {
         const quantity = integer(args.quantity, job.quantity, 1, MAX_QUANTITY, "quantity");
         if (quantity < job.completed + (job.state === "printing" || job.state === "starting" ? 1 : 0)) throw new QueueError(`${job.completed} of ${job.name} are already printed or printing; quantity cannot go below that.`);
         job.quantity = quantity;
+        // Every copy now wanted is already printed: the job is done, not waiting for another print.
+        if (quantity <= job.completed && job.state !== "printing" && job.state !== "starting") {
+          finishJob(state, found.serial, job, "printed"); removed = true; finished = true;
+          return jobView(job);
+        }
       }
       if (kept && checked) {
         job.file = kept; job.plate_index = plateIndex; job.setup = checked.setup;
@@ -417,7 +427,7 @@ export class QueueTools {
     });
     if (removed) store.dropFiles(located.job.id);
     void this.queue.tick();
-    return { printer: printer.name, ...(removed ? { removed: view } : { job: view }), queue: this.queue.snapshot(printer) };
+    return { printer: printer.name, ...(finished ? { finished: view } : removed ? { removed: view } : { job: view }), queue: this.queue.snapshot(printer) };
   }
 }
 

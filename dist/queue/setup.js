@@ -22,7 +22,9 @@ const trayName = (tray) => `${tray.label ?? `tray ${tray.slot}`}${tray.spool_nam
  */
 export function planSetup(filaments, trays, options = {}) {
     const claimed = new Set();
-    const usable = () => trays.filter(tray => tray.loaded && tray.slot !== null && !claimed.has(tray.slot));
+    const free = () => trays.filter(tray => tray.loaded && tray.slot !== null && !claimed.has(tray.slot));
+    // An external spool on a two-nozzle printer feeds one nozzle only; it can print a filament sliced for that nozzle and no other.
+    const usable = (filament) => free().filter(tray => tray.nozzle == null || tray.nozzle === filament.nozzle);
     const chosen = new Map();
     const claim = (filament, tray, exact) => {
         if (!tray || tray.slot === null || chosen.has(filament.position))
@@ -33,13 +35,13 @@ export function planSetup(filaments, trays, options = {}) {
     const sameProduct = (filament, tray) => filament.tray_info_idx ? tray.tray_info_idx === filament.tray_info_idx : sameMaterial(filament.type, tray.tray_type);
     // Exact matches first, so a stand-in never takes the reel another filament needs.
     for (const filament of filaments) {
-        claim(filament, usable().find(tray => sameProduct(filament, tray) && (filament.color === null || sameColour(filament.color, tray.tray_color))), true);
+        claim(filament, usable(filament).find(tray => sameProduct(filament, tray) && (filament.color === null || sameColour(filament.color, tray.tray_color))), true);
     }
     if (options.useLoaded) {
         for (const filament of filaments)
-            claim(filament, usable().find(tray => sameProduct(filament, tray)), false);
+            claim(filament, usable(filament).find(tray => sameProduct(filament, tray)), false);
         for (const filament of filaments)
-            claim(filament, usable().find(tray => sameMaterial(filament.type, tray.tray_type)), false);
+            claim(filament, usable(filament).find(tray => sameMaterial(filament.type, tray.tray_type)), false);
     }
     const steps = [];
     const missing = [];
@@ -48,7 +50,7 @@ export function planSetup(filaments, trays, options = {}) {
         if (chosen.has(filament.position))
             continue;
         missing.push(filament.position);
-        const standIn = usable().find(tray => sameProduct(filament, tray)) ?? usable().find(tray => sameMaterial(filament.type, tray.tray_type));
+        const standIn = usable(filament).find(tray => sameProduct(filament, tray)) ?? usable(filament).find(tray => sameMaterial(filament.type, tray.tray_type));
         if (options.useLoaded) {
             needsReslice = true;
             steps.push({ kind: "reslice", position: filament.position,
@@ -61,7 +63,9 @@ export function planSetup(filaments, trays, options = {}) {
             : owned.length === 0 ? " It is not in your filament library."
                 : ` Your library has ${owned.length === 1 ? "1 reel" : `${owned.length} reels`}${owned[0].remaining_g != null ? `, about ${Math.round(owned[0].remaining_g)} g on ${owned.length === 1 ? "it" : "the first"}` : ""}.`;
         const alternative = standIn ? ` ${trayName(standIn)} is the closest loaded; choose "use what is loaded" to print with it instead.` : "";
-        steps.push({ kind: "load_filament", position: filament.position, text: `Load ${filament.label}.${stock}${alternative}` });
+        const side = trays.some(tray => tray.nozzle != null) && filament.nozzle != null
+            ? ` It prints from the ${filament.nozzle === 0 ? "right" : "left"} nozzle, so an external spool has to go on that side.` : "";
+        steps.push({ kind: "load_filament", position: filament.position, text: `Load ${filament.label}.${side}${stock}${alternative}` });
     }
     const matches = filaments.flatMap(filament => {
         const match = chosen.get(filament.position);

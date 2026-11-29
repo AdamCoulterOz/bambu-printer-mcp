@@ -17,6 +17,8 @@ export interface QueueToolPorts {
         bed_type: string | null;
         minutes: number | null;
         grams: number | null;
+        /** The physical nozzle each project filament position was sliced for, when the file binds them. */
+        filament_nozzles: number[] | null;
     }>;
     /** The plate's filaments in the order print_3mf's ams_slots takes them. */
     filaments(filePath: string, plateIndex: number): Promise<Array<Omit<QueueFilament, "label">>>;
@@ -44,7 +46,7 @@ export declare class QueueTools {
     constructor(dispatcher: QueueDispatcher | undefined, ports: QueueToolPorts, printers: () => PrinterRef[]);
     private get queue();
     private printerFor;
-    handle(name: string, args: Record<string, any>): Promise<Record<string, unknown>>;
+    handle(name: string, args: Record<string, any>, signal?: AbortSignal): Promise<Record<string, unknown>>;
     private capabilities;
     private equipment;
     private maintenance;

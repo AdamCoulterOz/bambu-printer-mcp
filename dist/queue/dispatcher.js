@@ -52,14 +52,15 @@ export class QueueDispatcher {
     async tickPrinter(printer) {
         const queue = this.store.read().printers[printer.serial];
         const head = queue?.jobs[0];
-        if (!head || queue.paused)
+        if (!head)
             return this.publish(printer);
         if (head.state === "starting" && !this.starting.has(head.id)) {
             // A start was under way when this server last stopped; whether the printer got it is unknown.
             await this.attention(printer, head.id, "The server restarted while this print was starting, so it may or may not have begun. Check the printer.");
             return this.publish(printer);
         }
-        if (head.state !== "queued" && head.state !== "printing")
+        // A paused queue asks for and starts nothing more, but a copy already sent is still watched to its end.
+        if (head.state !== "printing" && (queue.paused || head.state !== "queued"))
             return this.publish(printer);
         let status;
         try {
@@ -120,17 +121,17 @@ export class QueueDispatcher {
                 finishJob(state, printer.serial, job, "printed");
             else
                 resetJob(job);
-            return { finished, next: queue.jobs[0]?.id ?? null, drop: job.completed >= job.quantity ? job.id : null };
+            return { finished, next: queue.jobs[0]?.id ?? null, paused: queue.paused, drop: job.completed >= job.quantity ? job.id : null };
         });
         if (!outcome)
             return;
         if (outcome.drop)
             this.store.dropFiles(outcome.drop);
-        if (outcome.next)
+        if (outcome.next && !outcome.paused)
             return this.requestSetup(printer, outcome.next, nozzles, outcome.finished);
         await this.ports.notify?.({
             title: `${printer.name}: print finished`, tag: `bambu-queue-${printer.serial}`,
-            message: `Finished: ${outcome.finished}.\nThe queue for ${printer.name} is now empty. Clear the bed when you can.`,
+            message: `Finished: ${outcome.finished}.\n${outcome.next ? `The queue for ${printer.name} is paused; resume it for the next print.` : `The queue for ${printer.name} is now empty.`} Clear the bed when you can.`,
         });
     }
     async plan(printer, job, nozzles, useLoaded) {
@@ -208,7 +209,11 @@ export class QueueDispatcher {
                     : head.state === "needs_attention" ? `${head.name} needs a decision first (retry, mark_started, mark_printed or skip): ${head.detail ?? ""}`
                         : `${head.name} is already ${head.state}.`);
             }
+            const shown = head.setup_token;
+            const cancelled = () => new QueueError("The request was cancelled before anything was sent to the printer. Nothing was started.");
             const refuse = async (reason, note, nozzles) => {
+                if (options.signal?.aborted)
+                    throw cancelled();
                 await this.requestSetup(printer, head.id, nozzles, null, note);
                 await this.publish(printer);
                 const steps = this.store.read().printers[printer.serial]?.jobs[0]?.steps ?? [];
@@ -231,16 +236,33 @@ export class QueueDispatcher {
                 return refuse(plan.needs_reslice ? "A filament this job needs has no stand-in loaded." : "Not every filament this job needs is loaded yet.", plan.needs_reslice ? plan.steps[0] : null, status.nozzles);
             }
             const slots = plan.ams_slots;
+            if (options.signal?.aborted)
+                throw cancelled();
             this.starting.add(head.id);
             try {
-                await this.store.update(state => { const job = queueFor(state, printer.serial).jobs[0]; if (job?.id === head.id) {
+                // The queue may have been edited while the printer was being read. Only the job the person was
+                // asked about, still at the front and still unchanged, may start.
+                const entered = await this.store.update(state => {
+                    const queue = queueFor(state, printer.serial);
+                    const job = queue.jobs[0];
+                    if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown)
+                        return false;
                     job.state = "starting";
                     job.detail = null;
-                } });
+                    return true;
+                });
+                if (!entered)
+                    throw new QueueError(`The queue for ${printer.name} changed while the printer was being checked, so nothing was started. Look at queue_list and confirm again.`);
                 await this.publish(printer);
+                if (options.signal?.aborted) {
+                    await this.store.update(state => { const job = queueFor(state, printer.serial).jobs[0]; if (job?.id === head.id && job.state === "starting")
+                        job.state = "awaiting_setup"; });
+                    await this.publish(printer);
+                    throw cancelled();
+                }
                 let result;
                 try {
-                    result = await this.ports.print(printer, head, slots);
+                    result = await this.ports.print(printer, head, slots, options.signal);
                 }
                 catch (error) {
                     result = { ok: false, outcome: "unknown", message: error instanceof Error ? error.message : "The print call failed." };

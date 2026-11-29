@@ -14,6 +14,8 @@ export interface LoadedTray {
     tray_color: string | null;
     label: string | null;
     spool_name?: string | null;
+    /** For an external spool on a two-nozzle printer, the one nozzle it can feed (0 right/main, 1 left/deputy). */
+    nozzle?: number | null;
 }
 export interface LibraryReel {
     filament_id: string | null;

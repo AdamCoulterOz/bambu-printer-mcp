@@ -32,7 +32,7 @@ export interface QueuePorts {
     }>;
     trays(printer: PrinterRef): Promise<LoadedTray[]>;
     library(): Promise<LibraryReel[] | null>;
-    print(printer: PrinterRef, job: QueueJob, amsSlots: number[]): Promise<PrintResult>;
+    print(printer: PrinterRef, job: QueueJob, amsSlots: number[], signal?: AbortSignal): Promise<PrintResult>;
     notify?(notification: QueueNotification): Promise<unknown>;
     publish?(snapshot: Record<string, unknown>): Promise<unknown>;
     now?(): number;
@@ -81,6 +81,7 @@ export declare class QueueDispatcher {
     confirm(serialOrName: string | undefined, options?: {
         token?: string;
         useLoaded?: boolean;
+        signal?: AbortSignal;
     }): Promise<ConfirmResult>;
     /** Queue controls that never send anything to a printer. */
     control(serialOrName: string | undefined, action: string): Promise<Record<string, unknown>>;

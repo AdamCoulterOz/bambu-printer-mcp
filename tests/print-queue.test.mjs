@@ -12,7 +12,8 @@ import { QueueDispatcher } from "../dist/queue/dispatcher.js";
 import { assertOwned, bedTypeArgument, hardwareSteps, isDue, maintenanceFor, markMaintenanceDone, recordPrint, samePlate } from "../dist/queue/equipment.js";
 import { HomeAssistantLink, homeAssistantConfig, notificationAction, parseNotificationAction } from "../dist/queue/home-assistant.js";
 import { planSetup, sameColour } from "../dist/queue/setup.js";
-import { QueueStore, queueFor } from "../dist/queue/store.js";
+import { QueueStore, queueFor, resetJob } from "../dist/queue/store.js";
+import { QueueTools } from "../dist/queue/tools.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tempDir = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "queue-test-")); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
@@ -37,10 +38,10 @@ async function harness(t, jobs, options = {}) {
   await store.update(state => { queueFor(state, printer.serial).jobs.push(...jobs); });
   const dispatcher = new QueueDispatcher(store, {
     printers: () => [printer],
-    status: async () => { if (world.state === "OFFLINE") throw new Error("offline"); return { state: world.state, nozzles: world.nozzles ?? null }; },
+    status: async () => { await world.onStatus?.(); if (world.state === "OFFLINE") throw new Error("offline"); return { state: world.state, nozzles: world.nozzles ?? null }; },
     trays: async () => world.trays,
     library: async () => world.library ?? null,
-    print: async (_printer, queued, slots) => { world.prints.push({ id: queued.id, slots }); return world.printResult; },
+    print: async (_printer, queued, slots, signal) => { world.prints.push({ id: queued.id, slots }); world.printSignal = signal; return world.printResult; },
     notify: async note => { world.notes.push(note); },
     publish: async snapshot => { world.published.push(snapshot); },
     now: () => world.now,
@@ -232,6 +233,79 @@ test("pausing holds the queue and a restart mid-start is not assumed to have pri
   await store.update(state => { state.printers["039TEST"].jobs[0].state = "starting"; });
   await dispatcher.tick();
   assert.equal(head().state, "needs_attention");
+  assert.equal(world.prints.length, 0);
+});
+
+test("a queue edited while the printer is being checked starts nothing", async t => {
+  const { dispatcher, world, head, store } = await harness(t, [job("a"), job("b")]);
+  await dispatcher.tick();
+  const token = head().setup_token;
+  // While confirmation reads the printer, another client moves job b in front of job a.
+  world.onStatus = async () => {
+    world.onStatus = undefined;
+    await store.update(state => { const jobs = state.printers["039TEST"].jobs; jobs.reverse(); resetJob(jobs[1]); });
+  };
+  await assert.rejects(dispatcher.confirm("A1", { token }), /changed while the printer was being checked/);
+  assert.equal(world.prints.length, 0);
+  assert.deepEqual(store.read().printers["039TEST"].jobs.map(entry => [entry.id, entry.state]), [["b", "queued"], ["a", "queued"]]);
+});
+
+test("a cancelled confirmation sends nothing, and a live one hands its signal to the print", async t => {
+  const { dispatcher, world, head } = await harness(t, [job("a")]);
+  await dispatcher.tick();
+  const cancel = new AbortController();
+  world.onStatus = async () => { world.onStatus = undefined; cancel.abort(); };
+  await assert.rejects(dispatcher.confirm("A1", { signal: cancel.signal }), /cancelled before anything was sent/);
+  assert.equal(world.prints.length, 0);
+  assert.equal(head().state, "awaiting_setup");
+  const live = new AbortController();
+  assert.equal((await dispatcher.confirm("A1", { signal: live.signal })).started, true);
+  assert.equal(world.printSignal, live.signal);
+});
+
+test("a paused queue still sees its running print finish, and asks for nothing more until resumed", async t => {
+  const { dispatcher, world, head, store } = await harness(t, [job("a"), job("b")]);
+  await dispatcher.tick();
+  await dispatcher.confirm("A1");
+  await dispatcher.control("A1", "pause");
+  await dispatcher.tick();
+  world.state = "RUNNING"; await dispatcher.tick();
+  world.state = "FINISH"; await dispatcher.tick();
+  assert.equal(store.read().history[0].id, "a");
+  assert.equal(head().id, "b");
+  assert.equal(head().state, "queued", "the next job is not asked for while paused");
+  assert.match(world.notes.at(-1).message, /Finished: Part a\.\nThe queue for A1 is paused/);
+  await dispatcher.control("A1", "resume");
+  await dispatcher.tick(); await dispatcher.tick();
+  assert.equal(head().state, "awaiting_setup");
+  assert.equal(world.prints.length, 1);
+});
+
+test("an external spool is only matched to a filament sliced for the nozzle it feeds", () => {
+  const external = (slot, nozzle) => ({ ...tray(slot, "GFG02", "PETG", "FFFFFFFF"), label: `External ${slot}`, nozzle });
+  const trays = [external(254, 1), external(255, 0)];
+  assert.deepEqual(planSetup([{ ...white, nozzle: 0 }], trays).ams_slots, [255]);
+  assert.deepEqual(planSetup([{ ...white, nozzle: 1 }], trays).ams_slots, [254]);
+  // Only the wrong side is loaded: the job is not matched, and the person is told which side.
+  const wrongSide = planSetup([{ ...white, nozzle: 0 }], [external(254, 1)], { useLoaded: true });
+  assert.equal(wrongSide.ams_slots, null);
+  assert.match(planSetup([{ ...white, nozzle: 0 }], [external(254, 1)]).steps[0].text, /right nozzle/);
+  // A filament with no known nozzle never takes a spool that feeds only one.
+  assert.equal(planSetup([white], trays).ams_slots, null);
+  // AMS trays are not tied to a side here.
+  assert.deepEqual(planSetup([{ ...white, nozzle: 0 }], [tray(2, "GFG02", "PETG", "FFFFFFFF")]).ams_slots, [2]);
+});
+
+test("lowering a job's quantity to what is already printed finishes it", async t => {
+  const { dispatcher, world, head, store } = await harness(t, [job("a", { quantity: 2, completed: 1 }), job("b")]);
+  await dispatcher.tick();
+  assert.equal(head().state, "awaiting_setup");
+  const tools = new QueueTools(dispatcher, {}, () => [{ name: "A1", serial: "039TEST", model: "a1" }]);
+  const edited = await tools.handle("queue_edit", { job_id: "a", quantity: 1 });
+  assert.equal(edited.finished.printed, 1);
+  await dispatcher.tick();
+  assert.equal(head().id, "b");
+  assert.deepEqual([store.read().history[0].id, store.read().history[0].outcome], ["a", "printed"]);
   assert.equal(world.prints.length, 0);
 });
 

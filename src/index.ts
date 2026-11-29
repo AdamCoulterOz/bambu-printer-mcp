@@ -1630,7 +1630,7 @@ export class BambuPrinterMCPServer {
    * that needs a person's confirmation fails instead of being answered here.
    */
   private internalClient: Promise<Client> | undefined;
-  private async callOwnTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000): Promise<{ isError: boolean; text: string; structured: Record<string, any> | undefined }> {
+  private async callOwnTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structured: Record<string, any> | undefined }> {
     this.internalClient ??= (async () => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       await this.createProtocolServer().connect(serverSide);
@@ -1638,7 +1638,7 @@ export class BambuPrinterMCPServer {
       await client.connect(clientSide);
       return client;
     })();
-    const result = await (await this.internalClient).callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+    const result = await (await this.internalClient).callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs, ...(signal ? { signal } : {}) });
     const content = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string }> : [];
     return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
       structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent as Record<string, any> : undefined };
@@ -1683,19 +1683,22 @@ export class BambuPrinterMCPServer {
       slot: typeof tray.slot === "number" ? tray.slot : null, loaded: tray.loaded === true,
       tray_info_idx: tray.tray_info_idx ?? null, tray_type: tray.tray_type ?? null, tray_color: tray.tray_color ?? null,
       label: tray.label ?? null, spool_name: tray.spool_name ?? null,
+      nozzle: typeof tray.physical_extruder?.index === "number" ? tray.physical_extruder.index : null,
     }));
   }
 
-  private async queuePrint(printer: PrinterRef, job: { file: { path: string; filename: string }; plate_index: number; setup: { bed_type: string | null } }, amsSlots: number[]): Promise<PrintResult> {
+  private async queuePrint(printer: PrinterRef, job: { file: { path: string; filename: string }; plate_index: number; setup: { bed_type: string | null } }, amsSlots: number[], signal?: AbortSignal): Promise<PrintResult> {
     // Each copy is sent under its own name, so a printer that keeps earlier jobs never sees a clash.
+    // The name keeps the file's own ending, because print_3mf chooses how to send a file from it.
+    const ending = /\.gcode\.3mf$/i.test(job.file.filename) ? ".gcode.3mf" : ".3mf";
     const stem = job.file.filename.replace(/(\.gcode)?\.3mf$/i, "").slice(0, 40);
-    const copy = path.join(path.dirname(job.file.path), `${stem}_${newQueueId(3)}.gcode.3mf`);
+    const copy = path.join(path.dirname(job.file.path), `${stem}_${newQueueId(3)}${ending}`);
     fs.copyFileSync(job.file.path, copy);
     try {
       const bedType = bedTypeArgument(job.setup.bed_type);
       const result = await this.callOwnTool("print_3mf", {
         printer: printer.serial, three_mf_path: copy, plate_index: job.plate_index, ams_slots: amsSlots, ...(bedType ? { bed_type: bedType } : {}),
-      }, 40 * 60_000);
+      }, 40 * 60_000, signal);
       if (!result.isError) return { ok: true };
       const outcome = result.structured?.printOutcome;
       return { ok: false, outcome: outcome === "not-sent" || outcome === "rejected" ? outcome : "unknown", message: String(result.structured?.message ?? result.text).replace(/^Error: /, "") };
@@ -1718,7 +1721,7 @@ export class BambuPrinterMCPServer {
         status: printer => this.queueLive(printer),
         trays: printer => this.queueTrays(printer),
         library: async () => libraryReels(await this.queueLibrary()),
-        print: (printer, job, slots) => this.queuePrint(printer, job, slots),
+        print: (printer, job, slots, signal) => this.queuePrint(printer, job, slots, signal),
         ...(link ? { notify: notification => link.notify(notification), publish: snapshot => link.publish(snapshot) } : {}),
       });
     }
@@ -1729,6 +1732,7 @@ export class BambuPrinterMCPServer {
         const seconds = receipt.sliced?.estimate?.seconds, grams = receipt.sliced?.estimate?.grams;
         return { sha256: String(inspection.sha256 ?? receipt.artifact?.sha256 ?? ""), nozzle_diameters: Array.isArray(inspection.nozzleDiameters) ? inspection.nozzleDiameters.map(Number) : [],
           materials: Array.isArray(inspection.materials) ? inspection.materials.map(String) : [], bed_type: typeof inspection.bedType === "string" ? inspection.bedType : null,
+          filament_nozzles: Array.isArray(inspection.filamentNozzleIndices) ? inspection.filamentNozzleIndices.map(Number) : null,
           minutes: typeof seconds === "number" ? Math.round(seconds / 60) : null, grams: typeof grams === "number" ? Math.round(grams * 10) / 10 : null };
       },
       filaments: async (filePath, plateIndex) => (await analyze3MFAmsRequirements(filePath, plateIndex)).filaments.map(filament => ({
@@ -4204,7 +4208,7 @@ export class BambuPrinterMCPServer {
       // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
       if (isQueueTool(name)) {
         try {
-          const result = await this.queueTools.handle(name, requestedArgs ?? {});
+          const result = await this.queueTools.handle(name, requestedArgs ?? {}, extra.signal);
           return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], structuredContent: result };
         } catch (error) {
           const message = error instanceof QueueError ? error.message : `The print queue could not do that: ${error instanceof Error ? error.message : String(error)}`;

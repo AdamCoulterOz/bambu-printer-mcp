@@ -28,6 +28,8 @@ export interface QueueFilament {
     color: string | null;
     /** What to call it when asking a person to load it, such as "White PETG HF". */
     label: string;
+    /** On a two-nozzle printer, the physical nozzle the plate was sliced to print it with (0 right/main, 1 left/deputy). */
+    nozzle?: number | null;
 }
 export interface QueueFile {
     path: string;
