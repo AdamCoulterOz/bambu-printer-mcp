@@ -38,6 +38,10 @@ test('unknown dispatch outcome never replays and does not expose tokens',async()
   await assert.rejects(submitCloudPrint(o),e=>/uncertain/.test(e.message) && !e.message.includes('secret'));
   assert.equal(requests.filter(r=>r.url.endsWith('/my/task')).length,1); assert.equal(events.filter(e=>e==='dispatch').length,1);
 }));
+test('a refused print task says which step the cloud refused and why',async()=>fixture(async(o)=>{
+  const mock=o.fetcher; o.fetcher=async(url,init)=>url.endsWith('/my/task') ? new Response(JSON.stringify({code:3,error:'field "amsMapping2[0].slotId"\nis invalid',token:'secret'}),{status:400}) : mock(url,init);
+  await assert.rejects(submitCloudPrint(o),error=>/returned HTTP 400 for the print task; inspect the account and printer before retrying\. The cloud answered: 3 \| field "amsMapping2\[0\]\.slotId" is invalid\.$/.test(error.message)&&!/secret/.test(error.message));
+}));
 test('snapshot mismatch prevents cloud writes',async()=>fixture(async(o,events,requests)=>{
   o.sha256='0'.repeat(64); await assert.rejects(submitCloudPrint(o),/changed/); assert.equal(requests.length,0);
 }));

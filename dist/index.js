@@ -55,7 +55,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, cloudAmsMapping2Entry, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import { BambuImplementation, PrinterMqttConnectionError, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
 import { MediaTransferError, verifiedUploadInternal } from "./printers/media-transfer.js";
@@ -1839,12 +1839,7 @@ export class BambuPrinterMCPServer {
                 if (isDualNozzleModel(printModel) && (!inspection.filamentNozzleIndices || inspection.filamentNozzleIndices.length !== inspection.materials.length || inspection.filamentNozzleIndices.length > 64 || inspection.filamentNozzleIndices.some(value => value !== 0 && value !== 1)))
                     throw new Error('Selected plate requires complete verified physical nozzle mappings.');
                 const mapped = mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))) ?? [];
-                const mapped2 = (mapping ?? []).map(value => {
-                    if (value < 0)
-                        return { amsId: 255, slotId: 0 };
-                    const entry = bridgeAmsMapping2Entry(value, isDualNozzleModel(printModel));
-                    return { amsId: entry.ams_id, slotId: entry.slot_id };
-                });
+                const mapped2 = (mapping ?? []).map(value => cloudAmsMapping2Entry(value, isDualNozzleModel(printModel)));
                 const task = {
                     amsDetailMapping: params.ams_mapping_info ? JSON.parse(String(params.ams_mapping_info)) : [],
                     amsMapping: mapped, amsMapping2: mapped2, autoBedLeveling: studio.auto_bed_leveling,

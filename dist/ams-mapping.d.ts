@@ -12,6 +12,15 @@ export declare function hasAmsMappingInput(value: unknown): boolean;
 export declare function bridgeAmsMappingValue(value: number, dualNozzle?: boolean): number;
 /** Select an external spool only from a verified physical nozzle on dual-nozzle printers. */
 export declare function externalTrayForNozzle(nozzle: number | undefined, dualNozzle?: boolean): number;
+/**
+ * The cloud task's amsMapping2 entry for one tray. The cloud endpoint names every external spool by its
+ * virtual tray with slot zero and answers HTTP 400 to any other shape, so a single-nozzle printer's one
+ * external spool (254 on the flat list) is the main virtual tray, {255, 0}, as an unused position is.
+ */
+export declare function cloudAmsMapping2Entry(value: number, dualNozzle?: boolean): {
+    amsId: number;
+    slotId: number;
+};
 /** Virtual trays use slot zero on dual-nozzle printers; retain the historical single-nozzle form. */
 export declare function bridgeAmsMapping2Entry(value: number, dualNozzle?: boolean): {
     ams_id: number;

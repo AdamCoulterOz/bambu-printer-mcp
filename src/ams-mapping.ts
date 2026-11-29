@@ -70,6 +70,17 @@ export function externalTrayForNozzle(nozzle: number | undefined, dualNozzle = f
   throw new Error("External-spool printing requires inspected filament_map and physical_extruder_map nozzle bindings.");
 }
 
+/**
+ * The cloud task's amsMapping2 entry for one tray. The cloud endpoint names every external spool by its
+ * virtual tray with slot zero and answers HTTP 400 to any other shape, so a single-nozzle printer's one
+ * external spool (254 on the flat list) is the main virtual tray, {255, 0}, as an unused position is.
+ */
+export function cloudAmsMapping2Entry(value: number, dualNozzle = false): { amsId: number; slotId: number } {
+  if (value < 0 || (!dualNozzle && value >= 254)) return { amsId: 255, slotId: 0 };
+  const entry = bridgeAmsMapping2Entry(value, dualNozzle);
+  return { amsId: entry.ams_id, slotId: entry.slot_id };
+}
+
 /** Virtual trays use slot zero on dual-nozzle printers; retain the historical single-nozzle form. */
 export function bridgeAmsMapping2Entry(value: number, dualNozzle = false): { ams_id: number; slot_id: number } {
   if (value < 0) return { ams_id: 255, slot_id: 255 };
