@@ -15,6 +15,8 @@ export type SigningOptions = {
   deviceTrustPem: string;
   /** Absolute private directory initialized by signing-setup. Stable across key rotation. */
   sequenceStore?: string;
+  /** Use Bambu Studio's 20000-29999 request id window; see SequenceStore. */
+  studioSequenceWindow?: boolean;
   /** Trusted internal clock in Unix epoch milliseconds. */
   clock?: () => number;
 };
@@ -44,7 +46,7 @@ export async function createSigningSession(options: SigningOptions): Promise<Sig
     const chain = await readOperatorFile(join(materialDirectory, 'slicer_cert.pem'));
     const crl = await readOperatorFile(join(materialDirectory, 'slicer_crl.pem'));
     const app = await validateAppMaterial(key, chain, crl, now, APP_CA_SHA256);
-    const sequences = new SequenceStore(options.sequenceStore); await sequences.check();
+    const sequences = new SequenceStore(options.sequenceStore, options.studioSequenceWindow === true); await sequences.check();
     return new SigningSession(options.serial, app, options.deviceTrustPem, sequences, options.clock);
   } catch (error) {
     if (error instanceof SigningError) throw error;

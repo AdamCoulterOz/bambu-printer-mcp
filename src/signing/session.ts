@@ -46,7 +46,7 @@ export class SigningSession {
     this.disconnect(); this.generation = generation; const epoch = this.epoch;
     this.alive();
     try {
-      const sequence = await this.sequences.next(); this.current(epoch);
+      const sequence = await this.sequences.next('install'); this.current(epoch);
       this.pending = { sequence, epoch, deadline: this.now() + 15000 };
       this.state = 'INSTALLING'; this.reason = 'SIGNING_INSTALL_REPLY_REQUIRED';
       return { sequence, payload: Buffer.from(JSON.stringify({ security: { command: 'app_cert_install', sequence_id: sequence, app_cert: this.app.chainPem, crl: this.app.crlPem } }), 'utf8') };

@@ -272,7 +272,8 @@ async function sendConfigured(config, serial, command, light, signal, beforePubl
                     const { ensureManagedSigningCredentials } = await import('./signing/bootstrap.js');
                     await ensureManagedSigningCredentials(config.autoRenew);
                 }
-                return createSigningSession({ serial, operatorPemDirectory: config.operatorPemDirectory, deviceTrustPem, sequenceStore: config.sequenceStore });
+                // An X2D is proven with the plain durable counter; every other model gets the ids Bambu Studio uses.
+                return createSigningSession({ serial, operatorPemDirectory: config.operatorPemDirectory, deviceTrustPem, sequenceStore: config.sequenceStore, studioSequenceWindow: !/^20P/i.test(serial) });
             },
             beforePublish, assertActive, onPublish, tlsCa, tlsServername: config.localTlsServername, accountGuard: config.accountGuard,
         });

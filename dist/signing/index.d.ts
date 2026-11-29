@@ -9,6 +9,8 @@ export type SigningOptions = {
     deviceTrustPem: string;
     /** Absolute private directory initialized by signing-setup. Stable across key rotation. */
     sequenceStore?: string;
+    /** Use Bambu Studio's 20000-29999 request id window; see SequenceStore. */
+    studioSequenceWindow?: boolean;
     /** Trusted internal clock in Unix epoch milliseconds. */
     clock?: () => number;
 };

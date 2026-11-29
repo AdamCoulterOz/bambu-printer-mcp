@@ -63,7 +63,7 @@ export class SigningSession {
         const epoch = this.epoch;
         this.alive();
         try {
-            const sequence = await this.sequences.next();
+            const sequence = await this.sequences.next('install');
             this.current(epoch);
             this.pending = { sequence, epoch, deadline: this.now() + 15000 };
             this.state = 'INSTALLING';

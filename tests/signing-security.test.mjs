@@ -318,3 +318,12 @@ test('device trust accepts the bounded eight-CA vendor bundle independently of c
   await assert.rejects(validateAppMaterial(f.key, f.chain + roots.slice(1, 6).join(''), f.crl, Date.now(), f.pin), /SIGNING_PEM_INVALID/);
   assert.throws(() => validateDeviceTrust(trust + ' '.repeat(128 * 1024)), /SIGNING_PEM_INVALID/);
 });
+test('the Studio window keeps install and command ids where an A1 or P1S accepts them', async () => {
+  const directory = await counterDirectory('counter-window');
+  const windowed = new SequenceStore(directory, true);
+  const install = Number(await windowed.next('install')), first = Number(await windowed.next()), second = Number(await windowed.next());
+  assert.ok(install >= 25000 && install <= 29999, String(install));
+  assert.ok(first >= 20000 && first <= 24999 && second >= 20000 && second <= 24999, `${first} ${second}`);
+  assert.equal(second, first === 24999 ? 20000 : first + 1);
+  assert.ok(Number(await new SequenceStore(directory).next()) > 20000);
+});
