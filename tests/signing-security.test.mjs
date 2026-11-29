@@ -188,6 +188,9 @@ test('rejected/untrusted installs and expiry expose only repair codes; disconnec
   const install = await session.beginInstall('generation');
   assert.equal(await session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'generation', reply: { security: { command: 'app_cert_install', sequence_id: install.sequence, result: 'SUCCESS', printer_cert: 'PRIVATE SENSITIVE BAD INPUT' } } }), false);
   assert.equal(session.readiness().state, 'BLOCKED'); assert.doesNotMatch(JSON.stringify(session.readiness()), /PRIVATE|BEGIN|SERIAL/);
+  const refusedInstall = await session.beginInstall('refused');
+  assert.equal(await session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'refused', reply: { security: { command: 'app_cert_install', sequence_id: refusedInstall.sequence, result: 'FAIL', reason: 'cert <not>\ntrusted', printer_cert: 'PRIVATE' } } }), false);
+  assert.deepEqual([session.readiness().state, session.readiness().reason, session.readiness().printerSaid], ['BLOCKED', 'SIGNING_INSTALL_REJECTED', 'FAIL | cert not trusted']);
   const next = await session.beginInstall('next');
   const reply = { security: { command: 'app_cert_install', sequence_id: next.sequence, result: 'SUCCESS', printer_cert: f.device } };
   const accepting = session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'next', reply });

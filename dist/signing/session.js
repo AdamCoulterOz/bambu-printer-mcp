@@ -53,7 +53,7 @@ export class SigningSession {
             this.state = 'BLOCKED';
             this.reason = error instanceof SigningError ? error.code : 'SIGNING_NOT_READY';
         }
-        return { state: this.state, reason: this.reason, expiresAt: new Date(Math.min(this.app.expiresAt, this.materialExpiry ?? Infinity)).toISOString() };
+        return { state: this.state, reason: this.reason, ...(this.printerSaid ? { printerSaid: this.printerSaid } : {}), expiresAt: new Date(Math.min(this.app.expiresAt, this.materialExpiry ?? Infinity)).toISOString() };
     }
     async beginInstall(generation) {
         if ((typeof generation !== 'string' && typeof generation !== 'number') || (typeof generation === 'string' && (!generation || generation.length > 128)) || (typeof generation === 'number' && !Number.isSafeInteger(generation)))
@@ -99,8 +99,11 @@ export class SigningSession {
         // Consume exactly once before async verification. Duplicates cannot race READY.
         this.pending = undefined;
         try {
-            if (reply.result !== 'SUCCESS')
+            if (reply.result !== 'SUCCESS') {
+                const word = (value) => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+                this.printerSaid = [word(reply.result), word(reply.reason), word(reply.err_code)].filter(Boolean).join(' | ') || undefined;
                 return fail('SIGNING_INSTALL_REJECTED');
+            }
             if (typeof reply.printer_cert !== 'string')
                 return fail('SIGNING_DEVICE_CERT_REQUIRED');
             const device = await validateDeviceMaterial(reply.printer_cert, this.trustPem, this.serial, this.now());
@@ -155,6 +158,7 @@ export class SigningSession {
         this.pending = undefined;
         this.device = undefined;
         this.materialExpiry = undefined;
+        this.printerSaid = undefined;
         this.state = 'DISCONNECTED';
         this.reason = 'SIGNING_DISCONNECTED';
     }

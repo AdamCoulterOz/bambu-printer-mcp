@@ -3,7 +3,9 @@ import { fail, SigningError, validateDeviceMaterial, type AppMaterial, type Devi
 import { SequenceStore } from './sequence.js';
 
 export type ConnectionGeneration = string | number;
-export type SigningReadiness = { state: 'DISCONNECTED' | 'INSTALLING' | 'READY' | 'BLOCKED'; reason: string; expiresAt?: string };
+export type SigningReadiness = { state: 'DISCONNECTED' | 'INSTALLING' | 'READY' | 'BLOCKED'; reason: string; expiresAt?: string;
+  /** The printer's own result and reason words when it refused the certificate install; never certificate or key material. */
+  printerSaid?: string };
 export type CommandInput = Omit<PrintCommand, 'sequence_id'> & { command: PrintCommand['command']; sequence_id?: string };
 /** Internal session; production callers obtain it through createSigningSession.
  * The adapter must recheck its connection generation immediately before publish.
@@ -16,6 +18,7 @@ export class SigningSession {
   private device?: DeviceMaterial;
   private materialExpiry?: number;
   private reason = 'SIGNING_DISCONNECTED';
+  private printerSaid?: string;
   private state: SigningReadiness['state'] = 'DISCONNECTED';
   constructor(private readonly serial: string, private readonly app: AppMaterial, private readonly trustPem: string, private readonly sequences: SequenceStore, private readonly clock: () => number = Date.now) {}
   private now(): number {
@@ -36,7 +39,7 @@ export class SigningSession {
       this.alive();
       if (this.pending && this.now() >= this.pending.deadline) { this.epoch++; this.pending = undefined; this.state = 'BLOCKED'; this.reason = 'SIGNING_INSTALL_TIMEOUT'; }
     } catch (error) { this.epoch++; this.pending = undefined; this.device = undefined; this.state = 'BLOCKED'; this.reason = error instanceof SigningError ? error.code : 'SIGNING_NOT_READY'; }
-    return { state: this.state, reason: this.reason, expiresAt: new Date(Math.min(this.app.expiresAt, this.materialExpiry ?? Infinity)).toISOString() };
+    return { state: this.state, reason: this.reason, ...(this.printerSaid ? { printerSaid: this.printerSaid } : {}), expiresAt: new Date(Math.min(this.app.expiresAt, this.materialExpiry ?? Infinity)).toISOString() };
   }
   async beginInstall(generation: ConnectionGeneration): Promise<{ sequence: string; payload: Buffer }> {
     if ((typeof generation !== 'string' && typeof generation !== 'number') || (typeof generation === 'string' && (!generation || generation.length > 128)) || (typeof generation === 'number' && !Number.isSafeInteger(generation))) return fail('SIGNING_GENERATION_INVALID');
@@ -64,7 +67,11 @@ export class SigningSession {
     // Consume exactly once before async verification. Duplicates cannot race READY.
     this.pending = undefined;
     try {
-      if (reply.result !== 'SUCCESS') return fail('SIGNING_INSTALL_REJECTED');
+      if (reply.result !== 'SUCCESS') {
+        const word = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+        this.printerSaid = [word(reply.result), word(reply.reason), word(reply.err_code)].filter(Boolean).join(' | ') || undefined;
+        return fail('SIGNING_INSTALL_REJECTED');
+      }
       if (typeof reply.printer_cert !== 'string') return fail('SIGNING_DEVICE_CERT_REQUIRED');
       const device = await validateDeviceMaterial(reply.printer_cert, this.trustPem, this.serial, this.now());
       this.current(pending.epoch);
@@ -95,6 +102,6 @@ export class SigningSession {
     }
   }
   disconnect(): void {
-    this.epoch++; this.generation = undefined; this.pending = undefined; this.device = undefined; this.materialExpiry = undefined; this.state = 'DISCONNECTED'; this.reason = 'SIGNING_DISCONNECTED';
+    this.epoch++; this.generation = undefined; this.pending = undefined; this.device = undefined; this.materialExpiry = undefined; this.printerSaid = undefined; this.state = 'DISCONNECTED'; this.reason = 'SIGNING_DISCONNECTED';
   }
 }

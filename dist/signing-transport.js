@@ -122,8 +122,12 @@ export class SignedTransport {
                     void session.acceptInstallReply({ topic, generation, reply }).then(ok => {
                         if (ok)
                             resolve();
-                        else if (session.readiness().state === "BLOCKED")
-                            reject(new Error("Signed control authentication failed."));
+                        else {
+                            // The reason is a fixed code plus the printer's own short refusal words, so a failed install can be told apart.
+                            const readiness = session.readiness();
+                            if (readiness.state === "BLOCKED")
+                                reject(new Error(`Signed control authentication failed (${readiness.reason}${readiness.printerSaid ? `: ${readiness.printerSaid}` : ""}).`));
+                        }
                     }, () => reject(new Error("Signed control authentication failed.")));
                 });
             });
