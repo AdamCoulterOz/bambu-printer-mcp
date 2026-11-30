@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Signed controls now work with a printer whose certificate is issued directly by Bambu's older root (an A1, issued by `BBL CA`). That root carries no key usage extension, which strict verification refused. When the certificate lacking it is one of the configured device trust certificates, not one the printer sent, the chain is verified again without strict mode; signature, path, date, critical-extension and serial checks still apply. A failed printer certificate check now also says OpenSSL's reason and the issuer.
+
 - Each queue snapshot published to Home Assistant now lists every queued job in order (`job_list`), so Home Assistant can show all printers' queues as one list.
 
 - Home Assistant queue commands (`bambu_lab_print_queue_command`) must now carry the `revision` of the queue snapshot they answer, the same way a phone notification button carries its request. Each published snapshot has a `revision`. A command with a missing, old or unknown one does nothing, tells the person why (the queue changed after Home Assistant was last updated, or the button was for an earlier view) and publishes the current queue again. This needs the matching ha-bambulab change; an older integration's buttons are refused. A button on a replaced notification now answers that it is no longer current instead of staying silent.

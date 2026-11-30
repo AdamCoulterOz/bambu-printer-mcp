@@ -216,8 +216,18 @@ export async function validateDeviceMaterial(chainPem: string, trustPem: string,
     const ca = await put(dir, 'trust.pem', trust.join('')), leafPath = await put(dir, 'leaf.pem', pems[0]);
     const args = [...verifyArgs(now), '-trusted', ca];
     if (pems.length > 1) args.push('-untrusted', await put(dir, 'chain.pem', pems.slice(1).join('')));
-    try { await openssl([...args, leafPath]); }
-    catch (error) {
+    try {
+      try { await openssl([...args, leafPath]); }
+      catch (error) {
+        // Bambu's older roots (an A1's certificate is issued by "BBL CA" itself) carry no key usage extension,
+        // which strict mode refuses (error 92). When the certificate lacking it is one of the separately
+        // configured trust certificates, not one the printer sent, verify again without strict mode.
+        // Signature, path, time, critical-extension and CA checks all still apply.
+        const legacy = /^error 92 at (\d+) depth lookup/.exec(error instanceof SigningError ? error.detail ?? '' : '');
+        if (!legacy || Number(legacy[1]) < pems.length) throw error;
+        await openssl([...args.filter(argument => argument !== '-x509_strict'), leafPath]);
+      }
+    } catch (error) {
       // Names which authority issued the printer's certificate, so a missing trust entry can be told from a malformed one.
       const issuer = (/(?:^|\n)CN=([^\n]*)/.exec(leaf.issuer)?.[1] ?? '').replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
       const said = [error instanceof SigningError ? error.detail : '', issuer ? `issuer ${issuer}` : '', `${pems.length} certificate${pems.length === 1 ? '' : 's'} sent`].filter(Boolean).join(' | ');

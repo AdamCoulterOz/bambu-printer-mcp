@@ -332,3 +332,29 @@ test('the Studio window keeps install and command ids where an A1 or P1S accepts
   assert.equal(second, first === 24999 ? 20000 : first + 1);
   assert.ok(Number(await new SequenceStore(directory).next()) > 20000);
 });
+
+test('a trusted legacy root without a key usage extension verifies a printer; one the printer sends does not', async () => {
+  // Like "BBL CA", which issues an A1's certificate directly: a CA certificate with no keyUsage at all.
+  f.put('legacy-root.ext', 'basicConstraints=critical,CA:true\nsubjectKeyIdentifier=hash\n');
+  openssl(['req', '-new', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'legacy-root.key', '-out', 'legacy-root.csr', '-subj', '/CN=Legacy Device Root'], f.dir);
+  openssl(['x509', '-req', '-in', 'legacy-root.csr', '-signkey', 'legacy-root.key', '-days', '10', '-extfile', 'legacy-root.ext', '-out', 'legacy-root.pem'], f.dir);
+  f.put('legacy-leaf.ext', 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
+  openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'legacy-root.pem', '-CAkey', 'legacy-root.key', '-set_serial', '0x3001', '-days', '10', '-extfile', 'legacy-leaf.ext', '-out', 'legacy-leaf.pem'], f.dir);
+  const leaf = utf8(join(f.dir, 'legacy-leaf.pem')), root = utf8(join(f.dir, 'legacy-root.pem'));
+  // Strict mode alone refuses this root; that is the A1 failure.
+  assert.throws(() => openssl(['verify', '-no-CAfile', '-no-CApath', '-no-CAstore', '-x509_strict', '-partial_chain', '-trusted', 'legacy-root.pem', 'legacy-leaf.pem'], f.dir), /does not include key usage extension/);
+  const device = await validateDeviceMaterial(leaf, root, 'SERIAL1234', Date.now());
+  assert.equal(device.publicKey.asymmetricKeyType, 'rsa');
+  // Everything else still holds with that root: the name, the trust, the dates and the signature.
+  await assert.rejects(validateDeviceMaterial(leaf, root, 'OTHERSERIAL', Date.now()), /SIGNING_DEVICE_IDENTITY_MISMATCH/);
+  await assert.rejects(validateDeviceMaterial(leaf, f.ca, 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
+  await assert.rejects(validateDeviceMaterial(leaf, root, 'SERIAL1234', Date.now() + 40 * 86400000), /SIGNING_CERT_EXPIRED_OR_NOT_YET_VALID/);
+  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'plain.pem')), root, 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
+  // A CA without key usage that the printer itself sends is not excused, even under a proper trusted root.
+  f.put('loose-intermediate.ext', 'basicConstraints=critical,CA:true\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
+  openssl(['req', '-new', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'loose.key', '-out', 'loose.csr', '-subj', '/CN=Loose Subordinate CA'], f.dir);
+  openssl(['x509', '-req', '-in', 'loose.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '0x3002', '-days', '10', '-extfile', 'loose-intermediate.ext', '-out', 'loose.pem'], f.dir);
+  openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'loose.pem', '-CAkey', 'loose.key', '-set_serial', '0x3003', '-days', '10', '-extfile', 'legacy-leaf.ext', '-out', 'loose-leaf.pem'], f.dir);
+  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'loose-leaf.pem')) + utf8(join(f.dir, 'loose.pem')), f.ca, 'SERIAL1234', Date.now()),
+    error => error.code === 'SIGNING_PKI_VERIFICATION_FAILED' && /error 92 at 1 depth/.test(error.detail));
+});
