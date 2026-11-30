@@ -1,6 +1,6 @@
 import type { QueueCommand, QueueNotification } from "./home-assistant.js";
 import { type LibraryReel, type LoadedTray } from "./setup.js";
-import { QueueStore, type QueueJob, type QueueState } from "./store.js";
+import { QueueError, QueueStore, type PrinterQueue, type QueueJob, type QueueState } from "./store.js";
 /**
  * Runs each printer's queue. For the job at the front it waits for the printer
  * to be free, tells the person what to prepare, and after they confirm it
@@ -34,8 +34,28 @@ export interface QueuePorts {
     library(): Promise<LibraryReel[] | null>;
     print(printer: PrinterRef, job: QueueJob, amsSlots: number[], signal?: AbortSignal): Promise<PrintResult>;
     notify?(notification: QueueNotification): Promise<unknown>;
+    /** Resolves false when the snapshot is known not to have been delivered. */
     publish?(snapshot: Record<string, unknown>): Promise<unknown>;
     now?(): number;
+}
+/**
+ * Identifies one view of a printer's queue: which jobs are queued, how many copies are left, whether it
+ * is paused, what the job at the front is waiting for and, when it is waiting for the person, the exact
+ * setup request they were shown. Any change a command could act on gives a new revision. The printer's
+ * own reported state is left out, so a status poll does not make a view stale.
+ */
+export declare function queueRevision(serial: string, queue: PrinterQueue, maintenanceDue: string[]): string;
+/**
+ * A command that named no view of the queue, or one that is no longer the current view. Nothing was done.
+ * - missing: the command carried no usable identity.
+ * - backend_snapshot_stale: it named the view this service last delivered, but the queue has changed
+ *   since and that change had not been delivered yet. The person saw what they were given.
+ * - dashboard_stale: it named an earlier view; this service has already delivered a newer one.
+ * - unknown: it named nothing this service remembers issuing (for example from before a restart).
+ */
+export declare class StaleCommandError extends QueueError {
+    readonly kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown";
+    constructor(kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown", message: string);
 }
 export type ConfirmResult = {
     started: true;
@@ -60,6 +80,10 @@ export declare class QueueDispatcher {
     /** Each printer's state as last read, for display: it also shows a print the queue did not start. */
     private readonly seen;
     private readonly published;
+    /** Per printer: revisions this service has sent, oldest first, and the last one known to have been delivered. */
+    private readonly issued;
+    /** Setup requests recently shown on phones, with the printer each was for, so a replaced one can be answered. */
+    private readonly shown;
     private timer;
     private ticking;
     constructor(store: QueueStore, ports: QueuePorts, log?: (message: string) => void);
@@ -74,6 +98,14 @@ export declare class QueueDispatcher {
     private attention;
     private copyFinished;
     private plan;
+    private remember;
+    private revision;
+    /**
+     * Refuses a command unless it names the current view of the printer's queue. Called with the printer's
+     * lock held, so the view cannot change between this check and the action. On a refusal the current view
+     * is sent again, so the next press is made against what is true now.
+     */
+    private assertCurrentView;
     /** Tells the person what to prepare for the job at the front, and waits for their confirmation. */
     private requestSetup;
     /**
@@ -82,11 +114,16 @@ export declare class QueueDispatcher {
      */
     confirm(serialOrName: string | undefined, options?: {
         token?: string;
+        view?: {
+            revision: unknown;
+        };
         useLoaded?: boolean;
         signal?: AbortSignal;
     }): Promise<ConfirmResult>;
     /** Queue controls that never send anything to a printer. */
-    control(serialOrName: string | undefined, action: string): Promise<Record<string, unknown>>;
+    control(serialOrName: string | undefined, action: string, view?: {
+        revision: unknown;
+    }): Promise<Record<string, unknown>>;
     /** A phone button or Home Assistant command; failures go back to the phone, since nobody else is watching. */
     command(command: QueueCommand): Promise<void>;
     /** What tools and Home Assistant show for one printer. */

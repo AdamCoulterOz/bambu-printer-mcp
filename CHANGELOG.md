@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Each queue snapshot published to Home Assistant now lists every queued job in order (`job_list`), so Home Assistant can show all printers' queues as one list.
+
+- Home Assistant queue commands (`bambu_lab_print_queue_command`) must now carry the `revision` of the queue snapshot they answer, the same way a phone notification button carries its request. Each published snapshot has a `revision`. A command with a missing, old or unknown one does nothing, tells the person why (the queue changed after Home Assistant was last updated, or the button was for an earlier view) and publishes the current queue again. This needs the matching ha-bambulab change; an older integration's buttons are refused. A button on a replaced notification now answers that it is no longer current instead of staying silent.
+
 - `queue_add` and a `queue_edit` file replacement now refuse a plate sliced for a nozzle material or flow variant the printer does not have fitted, and refuse when the printer cannot be read for that check, so a job that could not start is turned away when it is added. A cloud print task describes an external spool as Bambu Studio does, and a refused cloud request repeats the cloud's own message.
 
 - Add a print queue for each configured printer, enabled by `BAMBU_QUEUE_DIR`. `queue_add` queues sliced plates with a quantity each, from one or many projects, after inspecting every plate for the target printer; the printer need not be set up for the job yet. When a job reaches the front the queue lists what to clear, fit and load, notifies the person through Home Assistant (`BAMBU_QUEUE_HA_URL`, `BAMBU_QUEUE_HA_TOKEN_FILE`, `BAMBU_QUEUE_HA_NOTIFY`), and after they confirm it matches the job's filaments to the loaded trays and starts the print through `print_3mf`'s fresh checks. Failed and uncertain prints stop the queue for a person; nothing is retried automatically. New tools: `queue_add`, `queue_list`, `queue_edit`, `queue_confirm_ready` and `queue_control`. Queue status includes the printer's own state, and shows `printer_busy` when the printer is running a print the queue did not start.

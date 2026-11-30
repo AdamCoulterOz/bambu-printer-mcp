@@ -8,7 +8,10 @@ import fs from "node:fs";
  * event fired by the integration's buttons and services.
  *
  * An answer only asks the queue to carry on. It never starts a print by
- * itself: the queue still runs print_3mf's fresh printer checks.
+ * itself: the queue still runs print_3mf's fresh printer checks. Every answer
+ * names what it answers: a notification button carries the setup request's
+ * token, and a command event carries the `revision` of the queue snapshot
+ * Home Assistant was showing. One that names nothing current is refused.
  */
 export const QUEUE_EVENT = "bambu_lab_print_queue";
 export const QUEUE_COMMAND_EVENT = "bambu_lab_print_queue_command";
@@ -100,9 +103,9 @@ export class HomeAssistantLink {
   }
 
   /** Publishes one printer's queue for the Home Assistant integration's entities. */
-  async publish(snapshot: Record<string, unknown>): Promise<void> {
-    try { await this.post(`/api/events/${QUEUE_EVENT}`, snapshot); }
-    catch (error) { this.log(`[Print queue] Publishing to Home Assistant failed: ${error instanceof Error ? error.message : "unknown error"}`); }
+  async publish(snapshot: Record<string, unknown>): Promise<boolean> {
+    try { await this.post(`/api/events/${QUEUE_EVENT}`, snapshot); return true; }
+    catch (error) { this.log(`[Print queue] Publishing to Home Assistant failed: ${error instanceof Error ? error.message : "unknown error"}`); return false; }
   }
 
   /** Keeps one event subscription open, reconnecting with a growing delay. */
