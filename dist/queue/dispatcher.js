@@ -210,14 +210,16 @@ export class QueueDispatcher {
     /**
      * Refuses a command unless it names the current view of the printer's queue. Called with the printer's
      * lock held, so the view cannot change between this check and the action. On a refusal the current view
-     * is sent again, so the next press is made against what is true now.
+     * is sent again, so the next press is made against what is true now. Returns the accepted revision:
+     * queue tools change the store without this lock, so the caller checks it once more inside the store
+     * change that carries out the command (see movedOn).
      */
     async assertCurrentView(printer, given) {
         const state = this.store.read();
         const current = this.revision(printer, state);
         const named = typeof given === "string" && /^[0-9a-f]{16,64}$/.test(given) ? given : null;
         if (named === current)
-            return;
+            return current;
         const known = this.issued.get(printer.serial);
         const head = state.printers[printer.serial]?.jobs[0];
         const now = `${printer.name}'s queue is now ${String(this.snapshot(printer, state).status).replace(/_/g, " ")}${head ? ` with ${head.name} at the front` : ""}`;
@@ -232,6 +234,10 @@ export class QueueDispatcher {
                 : kind === "dashboard_stale"
                     ? `That was for an earlier view of the queue, which has since moved on, so nothing was done. ${now}. Refresh and check it before pressing again.`
                     : `That command does not match any view of the queue this service remembers sending, so nothing was done. ${now}. The current queue has been sent again; check it and press again.`);
+    }
+    /** For use inside a store change: the queue is no longer the view a command was accepted for. */
+    movedOn(printer, state, accepted) {
+        return accepted !== undefined && this.revision(printer, state) !== accepted;
     }
     /** Tells the person what to prepare for the job at the front, and waits for their confirmation. */
     async requestSetup(printer, jobId, nozzles, finished, note = null) {
@@ -271,8 +277,7 @@ export class QueueDispatcher {
     confirm(serialOrName, options = {}) {
         const printer = this.printer(serialOrName);
         return this.locked(printer.serial, async () => {
-            if (options.view)
-                await this.assertCurrentView(printer, options.view.revision);
+            const accepted = options.view ? await this.assertCurrentView(printer, options.view.revision) : undefined;
             const queue = this.store.read().printers[printer.serial];
             const head = queue?.jobs[0];
             if (!head)
@@ -323,7 +328,7 @@ export class QueueDispatcher {
                 const entered = await this.store.update(state => {
                     const queue = queueFor(state, printer.serial);
                     const job = queue.jobs[0];
-                    if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown)
+                    if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown || this.movedOn(printer, state, accepted))
                         return false;
                     job.state = "starting";
                     job.detail = null;
@@ -382,10 +387,12 @@ export class QueueDispatcher {
     control(serialOrName, action, view) {
         const printer = this.printer(serialOrName);
         return this.locked(printer.serial, async () => {
-            if (view)
-                await this.assertCurrentView(printer, view.revision);
+            const accepted = view ? await this.assertCurrentView(printer, view.revision) : undefined;
             const dropped = [];
             const done = await this.store.update(state => {
+                // Nothing is saved when this throws, so a command accepted for one view never acts on another.
+                if (this.movedOn(printer, state, accepted))
+                    throw new StaleCommandError("backend_snapshot_stale", `The queue for ${printer.name} changed while that command was being carried out, so nothing was done. Look at the queue again before pressing.`);
                 const queue = queueFor(state, printer.serial);
                 const head = queue.jobs[0];
                 const need = (...states) => {

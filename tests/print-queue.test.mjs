@@ -419,6 +419,24 @@ test("a view Home Assistant never received does not count as the one it is showi
   assert.equal(store.read().printers["039TEST"].jobs[1].state, "queued");
 });
 
+test("a queue edit that lands between the revision check and the action stops the command", async t => {
+  const { dispatcher, world, head, store, printer } = await harness(t, [job("a"), job("b"), job("c")]);
+  await dispatcher.tick();
+  const revision = dispatcher.snapshot(printer).revision;
+  // A queue tool removes the front job without the dispatcher's lock, just as the command arrives.
+  const removal = store.update(state => { queueFor(state, "039TEST").jobs.shift(); });
+  await assert.rejects(dispatcher.control("A1", "skip", { revision }), error => error instanceof StaleCommandError && /nothing was done/.test(error.message));
+  await removal;
+  assert.deepEqual(store.read().printers["039TEST"].jobs.map(entry => entry.id), ["b", "c"], "the other job was not moved");
+  // The same for Ready: the job the person answered for is gone, so nothing starts.
+  await dispatcher.tick();
+  assert.equal(head().id, "b");
+  const ready = dispatcher.snapshot(printer).revision;
+  world.onStatus = async () => { world.onStatus = undefined; await store.update(state => { queueFor(state, "039TEST").jobs.pop(); }); };
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: ready } }), /changed while the printer was being checked/);
+  assert.equal(world.prints.length, 0);
+});
+
 test("the revision follows what a command could act on, not the printer's own state", async t => {
   const queue = { paused: false, jobs: [job("a", { state: "awaiting_setup", setup_token: "1".repeat(16) }), job("b")] };
   const base = queueRevision("S", queue, []);

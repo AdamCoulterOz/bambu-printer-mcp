@@ -103,9 +103,13 @@ export declare class QueueDispatcher {
     /**
      * Refuses a command unless it names the current view of the printer's queue. Called with the printer's
      * lock held, so the view cannot change between this check and the action. On a refusal the current view
-     * is sent again, so the next press is made against what is true now.
+     * is sent again, so the next press is made against what is true now. Returns the accepted revision:
+     * queue tools change the store without this lock, so the caller checks it once more inside the store
+     * change that carries out the command (see movedOn).
      */
     private assertCurrentView;
+    /** For use inside a store change: the queue is no longer the view a command was accepted for. */
+    private movedOn;
     /** Tells the person what to prepare for the job at the front, and waits for their confirmation. */
     private requestSetup;
     /**
