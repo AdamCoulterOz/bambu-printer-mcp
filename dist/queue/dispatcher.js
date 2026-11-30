@@ -1,0 +1,439 @@
+import { hardwareSteps, maintenanceFor, maintenanceSteps, markMaintenanceDone, recordPrint, setupSteps, isDue } from "./equipment.js";
+import { planSetup, stepsText } from "./setup.js";
+import { QueueError, finishJob, newId, queueFor, resetJob } from "./store.js";
+const FREE_STATES = new Set(["IDLE", "FINISH", "FAILED"]);
+/** How long after a start the printer may still show its old state before the start is doubted. */
+const START_GRACE_MS = 10 * 60000;
+const REPUBLISH_MS = 5 * 60000;
+const short = (text, max = 400) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+export class QueueDispatcher {
+    constructor(store, ports, log = message => console.error(message)) {
+        this.store = store;
+        this.ports = ports;
+        this.log = log;
+        this.locks = new Map();
+        this.starting = new Set();
+        /** Each printer's state as last read, for display: it also shows a print the queue did not start. */
+        this.seen = new Map();
+        this.published = new Map();
+    }
+    now() { return this.ports.now?.() ?? Date.now(); }
+    locked(serial, run) {
+        const next = (this.locks.get(serial) ?? Promise.resolve()).then(run, run);
+        this.locks.set(serial, next.catch(() => { }));
+        return next;
+    }
+    printer(wanted) {
+        const printers = this.ports.printers();
+        if (wanted === undefined) {
+            if (printers.length === 1)
+                return printers[0];
+            throw new QueueError(`Say which printer: ${printers.map(p => p.name).join(", ") || "none are configured"}.`);
+        }
+        const key = wanted.trim().toLowerCase();
+        const found = printers.find(p => p.name.toLowerCase() === key) ?? printers.find(p => p.serial.toLowerCase() === key);
+        if (!found)
+            throw new QueueError(`Unknown printer "${wanted}". Configured printers: ${printers.map(p => p.name).join(", ") || "none"}.`);
+        return found;
+    }
+    start(pollSeconds) {
+        if (this.timer)
+            return;
+        this.timer = setInterval(() => { void this.tick(); }, Math.max(10, pollSeconds) * 1000);
+        this.timer.unref?.();
+        void this.tick();
+    }
+    stop() { if (this.timer)
+        clearInterval(this.timer); this.timer = undefined; }
+    /** One pass over every printer. Printers are independent: one that cannot be reached does not hold up another. */
+    tick() {
+        return (this.ticking ?? (this.ticking = Promise.all(this.ports.printers().map(printer => this.locked(printer.serial, () => this.tickPrinter(printer))
+            .catch(error => this.log(`[Print queue] ${printer.name}: ${error instanceof Error ? error.message : "tick failed"}`))))
+            .then(() => { }).finally(() => { this.ticking = undefined; })));
+    }
+    async tickPrinter(printer) {
+        const queue = this.store.read().printers[printer.serial];
+        const head = queue?.jobs[0];
+        // Read on every pass, also with nothing queued, so the queue can say the printer is busy with a print of its own.
+        let status;
+        try {
+            status = await this.ports.status(printer);
+        }
+        catch {
+            status = undefined;
+        }
+        this.seen.set(printer.serial, status?.state ?? null);
+        if (!head)
+            return this.publish(printer);
+        if (head.state === "starting" && !this.starting.has(head.id)) {
+            // A start was under way when this server last stopped; whether the printer got it is unknown.
+            await this.attention(printer, head.id, "The server restarted while this print was starting, so it may or may not have begun. Check the printer.");
+            return this.publish(printer);
+        }
+        // A paused queue asks for and starts nothing more, but a copy already sent is still watched to its end.
+        if (head.state !== "printing" && (queue.paused || head.state !== "queued"))
+            return this.publish(printer);
+        if (!status)
+            return this.publish(printer);
+        const free = status.state !== null && FREE_STATES.has(status.state);
+        if (head.state === "queued") {
+            if (free)
+                await this.requestSetup(printer, head.id, status.nozzles, null);
+        }
+        else if (!free) {
+            if (status.state !== null && !head.saw_running)
+                await this.store.update(state => { const job = queueFor(state, printer.serial).jobs[0]; if (job?.id === head.id)
+                    job.saw_running = true; });
+        }
+        else if (head.saw_running) {
+            if (status.state === "FINISH")
+                await this.copyFinished(printer, head.id, status.nozzles);
+            else
+                await this.attention(printer, head.id, `The printer stopped this print before it finished (it reports ${status.state}). Check the printer and the part.`);
+        }
+        else if (head.started_at && this.now() - Date.parse(head.started_at) > START_GRACE_MS) {
+            await this.attention(printer, head.id, "The print was sent but the printer never showed it running. Check the printer.");
+        }
+        return this.publish(printer);
+    }
+    async attention(printer, jobId, detail) {
+        const name = await this.store.update(state => {
+            const job = queueFor(state, printer.serial).jobs.find(entry => entry.id === jobId);
+            if (!job)
+                return null;
+            job.state = "needs_attention";
+            job.detail = detail;
+            job.steps = [];
+            job.setup_token = null;
+            return job.name;
+        });
+        if (name === null)
+            return;
+        await this.ports.notify?.({
+            title: `${printer.name}: print queue needs you`, tag: `bambu-queue-${printer.serial}`,
+            message: `${name}: ${short(detail)}\nThe queue is waiting. Tell it to retry, mark the print as started or printed, or skip the job.`,
+        });
+    }
+    async copyFinished(printer, jobId, nozzles) {
+        const outcome = await this.store.update(state => {
+            const queue = queueFor(state, printer.serial);
+            const job = queue.jobs.find(entry => entry.id === jobId);
+            if (!job)
+                return null;
+            job.completed += 1;
+            recordPrint(state, printer.serial, job.started_at ? (this.now() - Date.parse(job.started_at)) / 3600000 : 0);
+            const finished = `${job.name}${job.quantity > 1 ? ` (copy ${job.completed} of ${job.quantity})` : ""}`;
+            if (job.completed >= job.quantity)
+                finishJob(state, printer.serial, job, "printed");
+            else
+                resetJob(job);
+            return { finished, next: queue.jobs[0]?.id ?? null, paused: queue.paused, drop: job.completed >= job.quantity ? job.id : null };
+        });
+        if (!outcome)
+            return;
+        if (outcome.drop)
+            this.store.dropFiles(outcome.drop);
+        if (outcome.next && !outcome.paused)
+            return this.requestSetup(printer, outcome.next, nozzles, outcome.finished);
+        await this.ports.notify?.({
+            title: `${printer.name}: print finished`, tag: `bambu-queue-${printer.serial}`,
+            message: `Finished: ${outcome.finished}.\n${outcome.next ? `The queue for ${printer.name} is paused; resume it for the next print.` : `The queue for ${printer.name} is now empty.`} Clear the bed when you can.`,
+        });
+    }
+    async plan(printer, job, nozzles, useLoaded) {
+        let trays = [];
+        let traysKnown = true;
+        try {
+            trays = await this.ports.trays(printer);
+        }
+        catch {
+            traysKnown = false;
+        }
+        let library = null;
+        try {
+            library = await this.ports.library();
+        }
+        catch {
+            library = null;
+        }
+        const state = this.store.read();
+        const plan = planSetup(job.setup.filaments, trays, { useLoaded, library });
+        const steps = setupSteps({
+            maintenance: maintenanceSteps(maintenanceFor(state, printer.serial)),
+            hardware: hardwareSteps(state.equipment[printer.serial], job, nozzles),
+            filaments: plan.steps,
+        });
+        return { plan, steps, traysKnown };
+    }
+    /** Tells the person what to prepare for the job at the front, and waits for their confirmation. */
+    async requestSetup(printer, jobId, nozzles, finished, note = null) {
+        const current = this.store.read().printers[printer.serial]?.jobs.find(entry => entry.id === jobId);
+        if (!current)
+            return;
+        const { plan, steps } = await this.plan(printer, current, nozzles, false);
+        const all = note ? [...steps, note] : steps;
+        const job = await this.store.update(state => {
+            const entry = queueFor(state, printer.serial).jobs.find(candidate => candidate.id === jobId);
+            if (!entry)
+                return null;
+            entry.state = "awaiting_setup";
+            entry.steps = all;
+            entry.detail = note?.text ?? null;
+            entry.setup_token = newId(8);
+            entry.notified_at = new Date(this.now()).toISOString();
+            entry.saw_running = false;
+            entry.started_at = null;
+            return structuredClone(entry);
+        });
+        if (!job)
+            return;
+        const copy = job.quantity > 1 ? ` (copy ${job.completed + 1} of ${job.quantity})` : "";
+        await this.ports.notify?.({
+            title: finished ? `${printer.name}: print finished` : `${printer.name}: ready for the next print`,
+            tag: `bambu-queue-${printer.serial}`, token: job.setup_token ?? undefined,
+            message: `${finished ? `Finished: ${finished}.\n` : ""}Next: ${job.name}${copy}.\n${stepsText(all)}\nTap Ready when this is done.`,
+            actions: [{ action: "ready", title: "Ready" }, ...(plan.missing.length ? [{ action: "use_loaded", title: "Use what is loaded" }] : []), { action: "pause", title: "Pause queue" }],
+        });
+    }
+    /**
+     * The person says the printer is prepared. Reads the printer again, and
+     * starts the print only when every filament the job needs is loaded.
+     */
+    confirm(serialOrName, options = {}) {
+        const printer = this.printer(serialOrName);
+        return this.locked(printer.serial, async () => {
+            const queue = this.store.read().printers[printer.serial];
+            const head = queue?.jobs[0];
+            if (!head)
+                throw new QueueError(`${printer.name} has nothing queued.`);
+            if (queue.paused)
+                throw new QueueError(`${printer.name}'s queue is paused. Resume it first.`);
+            if (options.token && options.token !== head.setup_token)
+                throw new QueueError("That request is no longer the current one. Look at the latest notification or queue_list.");
+            if (head.state !== "awaiting_setup") {
+                throw new QueueError(head.state === "queued" ? `${printer.name} is not ready for ${head.name} yet; the queue asks when it is.`
+                    : head.state === "needs_attention" ? `${head.name} needs a decision first (retry, mark_started, mark_printed or skip): ${head.detail ?? ""}`
+                        : `${head.name} is already ${head.state}.`);
+            }
+            const shown = head.setup_token;
+            const cancelled = () => new QueueError("The request was cancelled before anything was sent to the printer. Nothing was started.");
+            const refuse = async (reason, note, nozzles) => {
+                if (options.signal?.aborted)
+                    throw cancelled();
+                await this.requestSetup(printer, head.id, nozzles, null, note);
+                await this.publish(printer);
+                const steps = this.store.read().printers[printer.serial]?.jobs[0]?.steps ?? [];
+                return { started: false, job_id: head.id, reason, steps: steps.map(step => step.text) };
+            };
+            let status;
+            try {
+                status = await this.ports.status(printer);
+                this.seen.set(printer.serial, status.state);
+            }
+            catch (error) {
+                return refuse(`${printer.name} could not be reached.`, { kind: "printer_check", text: `The printer could not be reached: ${short(error instanceof Error ? error.message : "no answer", 200)}` }, null);
+            }
+            if (status.state === null || !FREE_STATES.has(status.state)) {
+                return refuse(`${printer.name} is busy (${status.state ?? "state unknown"}).`, { kind: "printer_check", text: `The printer reports ${status.state ?? "an unknown state"}; it has to be idle or finished.` }, status.nozzles);
+            }
+            const { plan, traysKnown } = await this.plan(printer, head, status.nozzles, options.useLoaded === true);
+            if (!traysKnown)
+                return refuse("The loaded filaments could not be read.", { kind: "printer_check", text: "The printer's loaded filaments could not be read. Try again in a moment." }, status.nozzles);
+            if (!plan.ams_slots) {
+                return refuse(plan.needs_reslice ? "A filament this job needs has no stand-in loaded." : "Not every filament this job needs is loaded yet.", plan.needs_reslice ? plan.steps[0] : null, status.nozzles);
+            }
+            const slots = plan.ams_slots;
+            if (options.signal?.aborted)
+                throw cancelled();
+            this.starting.add(head.id);
+            try {
+                // The queue may have been edited while the printer was being read. Only the job the person was
+                // asked about, still at the front and still unchanged, may start.
+                const entered = await this.store.update(state => {
+                    const queue = queueFor(state, printer.serial);
+                    const job = queue.jobs[0];
+                    if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown)
+                        return false;
+                    job.state = "starting";
+                    job.detail = null;
+                    return true;
+                });
+                if (!entered)
+                    throw new QueueError(`The queue for ${printer.name} changed while the printer was being checked, so nothing was started. Look at queue_list and confirm again.`);
+                await this.publish(printer);
+                if (options.signal?.aborted) {
+                    await this.store.update(state => { const job = queueFor(state, printer.serial).jobs[0]; if (job?.id === head.id && job.state === "starting")
+                        job.state = "awaiting_setup"; });
+                    await this.publish(printer);
+                    throw cancelled();
+                }
+                let result;
+                try {
+                    result = await this.ports.print(printer, head, slots, options.signal);
+                }
+                catch (error) {
+                    result = { ok: false, outcome: "unknown", message: error instanceof Error ? error.message : "The print call failed." };
+                }
+                if (result.ok) {
+                    await this.store.update(state => {
+                        const job = queueFor(state, printer.serial).jobs[0];
+                        if (job?.id !== head.id)
+                            return;
+                        job.state = "printing";
+                        job.steps = [];
+                        job.detail = null;
+                        job.setup_token = null;
+                        job.saw_running = false;
+                        job.started_at = new Date(this.now()).toISOString();
+                        const equipment = state.equipment[printer.serial];
+                        if (equipment) {
+                            equipment.installed_hotends_mm = [...job.setup.nozzle_diameters];
+                            if (job.setup.bed_type)
+                                equipment.installed_plate = job.setup.bed_type;
+                        }
+                    });
+                    await this.publish(printer);
+                    return { started: true, job_id: head.id, name: head.name, copy: head.completed + 1, quantity: head.quantity, ams_slots: slots, matches: plan.matches };
+                }
+                if (result.outcome === "unknown") {
+                    await this.attention(printer, head.id, `The print may or may not have started: ${short(result.message)}`);
+                    await this.publish(printer);
+                    return { started: false, job_id: head.id, reason: "The start is uncertain. Check the printer before anything else is sent.", steps: [] };
+                }
+                return await refuse("The printer check refused the print.", { kind: "printer_check", text: `The printer check refused the print: ${short(result.message)}` }, status.nozzles);
+            }
+            finally {
+                this.starting.delete(head.id);
+            }
+        });
+    }
+    /** Queue controls that never send anything to a printer. */
+    control(serialOrName, action) {
+        const printer = this.printer(serialOrName);
+        return this.locked(printer.serial, async () => {
+            const dropped = [];
+            const done = await this.store.update(state => {
+                const queue = queueFor(state, printer.serial);
+                const head = queue.jobs[0];
+                const need = (...states) => {
+                    if (!head)
+                        throw new QueueError(`${printer.name} has nothing queued.`);
+                    if (!states.includes(head.state))
+                        throw new QueueError(`${action} does not apply while ${head.name} is ${head.state}.`);
+                    return head;
+                };
+                switch (action) {
+                    case "pause":
+                        queue.paused = true;
+                        return "paused";
+                    case "resume":
+                        queue.paused = false;
+                        return "resumed";
+                    case "skip": {
+                        const job = need("queued", "awaiting_setup", "needs_attention");
+                        resetJob(job);
+                        queue.jobs.push(queue.jobs.shift());
+                        return `moved ${job.name} to the back`;
+                    }
+                    case "retry": {
+                        const job = need("needs_attention");
+                        resetJob(job);
+                        return `will ask again for ${job.name}`;
+                    }
+                    case "mark_started": {
+                        const job = need("needs_attention");
+                        job.state = "printing";
+                        job.detail = null;
+                        job.saw_running = true;
+                        job.started_at ?? (job.started_at = new Date(this.now()).toISOString());
+                        return `${job.name} is treated as printing`;
+                    }
+                    case "mark_printed": {
+                        const job = need("needs_attention", "printing");
+                        job.completed += 1;
+                        recordPrint(state, printer.serial, job.started_at ? (this.now() - Date.parse(job.started_at)) / 3600000 : 0);
+                        if (job.completed >= job.quantity) {
+                            finishJob(state, printer.serial, job, "printed");
+                            dropped.push(job.id);
+                        }
+                        else
+                            resetJob(job);
+                        return `counted one copy of ${job.name} as printed`;
+                    }
+                    case "maintenance_done": return `marked done: ${markMaintenanceDone(state, printer.serial, "due").join(", ") || "nothing was due"}`;
+                    default: throw new QueueError(`Unknown queue action "${action}".`);
+                }
+            });
+            for (const id of dropped)
+                this.store.dropFiles(id);
+            await this.publish(printer);
+            return { printer: printer.name, result: done };
+        }).then(async (result) => { void this.tick(); return result; });
+    }
+    /** A phone button or Home Assistant command; failures go back to the phone, since nobody else is watching. */
+    async command(command) {
+        let printer;
+        try {
+            if (command.source === "notification") {
+                const state = this.store.read();
+                const serial = Object.keys(state.printers).find(key => state.printers[key].jobs[0]?.setup_token === command.token);
+                if (!serial)
+                    return;
+                printer = this.printer(serial);
+                if (command.action === "pause")
+                    await this.control(serial, "pause");
+                else
+                    await this.confirm(serial, { token: command.token, useLoaded: command.action === "use_loaded" });
+            }
+            else {
+                printer = this.printer(command.serial);
+                if (command.action === "confirm_ready" || command.action === "use_loaded")
+                    await this.confirm(command.serial, { useLoaded: command.action === "use_loaded" || command.data.use_loaded === true });
+                else
+                    await this.control(command.serial, command.action);
+            }
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : "The queue could not do that.";
+            this.log(`[Print queue] ${message}`);
+            if (printer)
+                await this.ports.notify?.({ title: `${printer.name}: print queue`, tag: `bambu-queue-${printer.serial}-reply`, message: short(message) });
+        }
+    }
+    /** What tools and Home Assistant show for one printer. */
+    snapshot(printer, state = this.store.read()) {
+        const queue = state.printers[printer.serial] ?? { paused: false, jobs: [] };
+        const head = queue.jobs[0];
+        const printerState = this.seen.get(printer.serial) ?? null;
+        // With nothing queued, a printer that is not idle is printing something the queue did not start.
+        const status = !head ? (printerState !== null && !FREE_STATES.has(printerState) ? "printer_busy" : "empty") : queue.paused ? "paused"
+            : head.state === "queued" ? "waiting_for_printer" : head.state === "awaiting_setup" ? "waiting_for_you" : head.state;
+        return {
+            printer: printer.name, serial: printer.serial, model: printer.model, status, paused: queue.paused,
+            // The printer's own reported state when last read (RUNNING, IDLE, FINISH, ...); null when it could not be read.
+            printer_state: printerState,
+            jobs: queue.jobs.length,
+            copies_remaining: queue.jobs.reduce((sum, job) => sum + job.quantity - job.completed, 0),
+            current: head ? { id: head.id, name: head.name, project: head.project, plate_index: head.plate_index, copy: Math.min(head.completed + 1, head.quantity), quantity: head.quantity, state: head.state, detail: head.detail } : null,
+            steps: head?.steps.map(step => step.text) ?? [],
+            next: queue.jobs.slice(1, 6).map(job => `${job.name}${job.quantity > 1 ? ` x${job.quantity - job.completed}` : ""}`),
+            maintenance_due: (state.maintenance[printer.serial] ?? []).filter(isDue).map(task => task.title),
+        };
+    }
+    async publish(printer, force = false) {
+        if (!this.ports.publish)
+            return;
+        const snapshot = this.snapshot(printer);
+        const body = JSON.stringify(snapshot);
+        const last = this.published.get(printer.serial);
+        if (!force && last && last.body === body && this.now() - last.at < REPUBLISH_MS)
+            return;
+        this.published.set(printer.serial, { body, at: this.now() });
+        await this.ports.publish(snapshot);
+    }
+    /** Publishes every printer again, for a Home Assistant that has just (re)connected. */
+    async publishAll() {
+        for (const printer of this.ports.printers())
+            await this.publish(printer, true);
+    }
+}

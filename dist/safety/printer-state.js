@@ -145,7 +145,8 @@ export function isFinishedIdleJob(raw, model) {
         finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
         [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-const token = (value) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+export const nozzleToken = (value) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+const token = nozzleToken;
 function nozzleTypeAndFlow(value) {
     const text = String(value ?? "");
     if (/^H[A-Z]\d\d/i.test(text)) {
@@ -192,7 +193,8 @@ function logUnchippedNozzles(raw, serial) {
         console.error(`Printer ${serial || "(unknown serial)"} nozzle ${index} reports no identity chip; its diameter and type are the printer's configured settings.`);
     }
 }
-function reportedNozzles(raw) {
+/** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
+export function reportedNozzles(raw) {
     const info = raw.device?.nozzle?.info;
     const output = [];
     if (Array.isArray(info)) {

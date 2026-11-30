@@ -15,7 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import JSZip from "jszip";
-import { bridgeAmsMapping2Entry, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue } from "../dist/ams-mapping.js";
+import { bridgeAmsMapping2Entry, cloudAmsMapping2Entry, cloudAmsMappingValue, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue } from "../dist/ams-mapping.js";
 import { buildBambuConnectImportUrl } from "../dist/bambu-connect.js";
 import {
   buildBambuNativeFanCommand,
@@ -1299,6 +1299,18 @@ test("AMS-HT trays map to their own unit with slot 0, as Bambu Studio's GetTrayI
   assert.deepEqual(bridgeAmsMapping2Entry(254, false), { ams_id: 254, slot_id: 254 });
   assert.deepEqual(bridgeAmsMapping2Entry(254, true), { ams_id: 254, slot_id: 0 });
   assert.deepEqual(bridgeAmsMapping2Entry(255, true), { ams_id: 255, slot_id: 0 });
+});
+
+test("a cloud task names an external spool by its virtual tray and slot zero", () => {
+  // A single-nozzle printer's external spool, and an unused position, are the main virtual tray.
+  assert.deepEqual(cloudAmsMapping2Entry(254, false), { amsId: 255, slotId: 0 });
+  assert.deepEqual(cloudAmsMapping2Entry(-1, false), { amsId: 255, slotId: 0 });
+  assert.deepEqual(cloudAmsMapping2Entry(-1, true), { amsId: 255, slotId: 0 });
+  assert.deepEqual(cloudAmsMapping2Entry(254, true), { amsId: 254, slotId: 0 });
+  assert.deepEqual(cloudAmsMapping2Entry(255, true), { amsId: 255, slotId: 0 });
+  assert.deepEqual(cloudAmsMapping2Entry(5, false), { amsId: 1, slotId: 1 });
+  assert.deepEqual(cloudAmsMapping2Entry(128, true), { amsId: 128, slotId: 0 });
+  assert.deepEqual([254, 255, -1, 3, 128].map(cloudAmsMappingValue), [-1, -1, -1, 3, 128]);
 });
 
 for (const model of ["h2d", "h2dpro"]) test(`${model} project_file uses official virtual-spool wire mapping and validates nozzle binding`, async () => {

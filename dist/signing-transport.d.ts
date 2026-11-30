@@ -18,6 +18,7 @@ export interface SigningSession {
         state: string;
         reason: string;
         expiresAt?: string;
+        printerSaid?: string;
     };
 }
 export interface SignedTransportOptions {

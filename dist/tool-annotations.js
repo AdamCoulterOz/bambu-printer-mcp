@@ -32,6 +32,15 @@ export const TOOL_ANNOTATIONS = {
     cad_check_fit: READ_LOCAL,
     cad_examples: READ_LOCAL,
     design_guidance: READ_LOCAL,
+    // Print queue: its own durable list; only confirming a job reaches a printer.
+    get_print_capabilities: READ_OUTSIDE,
+    printer_equipment: hints(false, false, true, false),
+    printer_maintenance: hints(false, false, false, false),
+    queue_add: hints(false, false, false, false),
+    queue_list: READ_LOCAL,
+    queue_edit: hints(false, true, false, false),
+    queue_confirm_ready: START_PRINT,
+    queue_control: hints(false, false, false, false),
     // Printer and cloud reads
     get_printer_status: READ_OUTSIDE,
     get_printer_filaments: READ_OUTSIDE,

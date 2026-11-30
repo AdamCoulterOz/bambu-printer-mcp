@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `queue_add` and a `queue_edit` file replacement now refuse a plate sliced for a nozzle material or flow variant the printer does not have fitted, and refuse when the printer cannot be read for that check, so a job that could not start is turned away when it is added. A cloud print task describes an external spool as Bambu Studio does, and a refused cloud request repeats the cloud's own message.
+
+- Add a print queue for each configured printer, enabled by `BAMBU_QUEUE_DIR`. `queue_add` queues sliced plates with a quantity each, from one or many projects, after inspecting every plate for the target printer; the printer need not be set up for the job yet. When a job reaches the front the queue lists what to clear, fit and load, notifies the person through Home Assistant (`BAMBU_QUEUE_HA_URL`, `BAMBU_QUEUE_HA_TOKEN_FILE`, `BAMBU_QUEUE_HA_NOTIFY`), and after they confirm it matches the job's filaments to the loaded trays and starts the print through `print_3mf`'s fresh checks. Failed and uncertain prints stop the queue for a person; nothing is retried automatically. New tools: `queue_add`, `queue_list`, `queue_edit`, `queue_confirm_ready` and `queue_control`. Queue status includes the printer's own state, and shows `printer_busy` when the printer is running a print the queue did not start.
+
+- Add `get_print_capabilities`, which tells an agent what each printer can print and what the person owns: model limits, slicer preset names, recorded hotends, plates and accessories (`printer_equipment`), loaded filaments, and the whole account filament library. Add `printer_maintenance`, a per-printer schedule whose due tasks join the queue's setup steps.
+
 - Let one server control several printers. List extra printers in `BAMBU_PRINTERS` or `BAMBU_PRINTERS_FILE` (access codes from a file or environment variable), pick one with the new `printer` argument on every printer tool, and see them with `list_configured_printers`. The configured printer stays the default, and calls without `printer` behave as before.
 
 - Add `workspace_export_print_plates` to the separate Orca service. It exports selected source plates individually rather than relying on an all-plates archive, waits for GUI settlement, rejects a malformed or filament-unassigned retained source plate archive and returns immutable shared-outbox receipts with zero-based printer inspection selectors for partial successes. It cannot inspect, upload or dispatch a printer job.

@@ -11,9 +11,11 @@ import { join } from 'node:path';
 import { TextDecoder } from 'node:util';
 export const APP_CA_SHA256 = '0569df45e97c9e5b3ea1eaa0c73b0d1f65f33579f1542870ec5845a134747978';
 export class SigningError extends Error {
-    constructor(code) {
+    /** detail: public diagnostic words only (a verification error, an issuer name); never key material. */
+    constructor(code, detail) {
         super(code);
         this.code = code;
+        this.detail = detail;
         this.name = 'SigningError';
     }
 }
@@ -53,9 +55,11 @@ function validUntil(certificate, now) {
 }
 async function openssl(args) {
     return new Promise((resolve, reject) => {
-        execFile('openssl', args, { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '/dev/null' } }, (error, stdout) => {
+        execFile('openssl', args, { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '/dev/null' } }, (error, stdout, stderr) => {
+            // OpenSSL's own reason line, such as: error 20 at 0 depth lookup: unable to get local issuer certificate
+            const said = /error \d+ at \d+ depth lookup: [^\n]*/.exec(String(stderr ?? ''))?.[0].replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
             if (error)
-                reject(new SigningError('SIGNING_PKI_VERIFICATION_FAILED'));
+                reject(new SigningError('SIGNING_PKI_VERIFICATION_FAILED', said));
             else
                 resolve(stdout);
         });
@@ -277,15 +281,25 @@ export async function validateDeviceMaterial(chainPem, trustPem, serial, now) {
         fail('SIGNING_DEVICE_IDENTITY_MISMATCH');
     if (trust.map(cert).some(c => !c.ca))
         fail('SIGNING_DEVICE_TRUST_INVALID');
+    // No key usage is required of a printer's leaf: an A1's carries none for encipherment, and Bambu Studio
+    // encrypts to whatever key the printer presents. The printer is identified by its chain to the separately
+    // configured device trust and by a common name equal to its serial.
     rsa(leaf.publicKey);
-    requireUsage(leaf, 32);
     const expiresAt = Math.min(...[...certificates, ...trust.map(cert)].map(c => validUntil(c, now)));
     await workspace(async (dir) => {
         const ca = await put(dir, 'trust.pem', trust.join('')), leafPath = await put(dir, 'leaf.pem', pems[0]);
         const args = [...verifyArgs(now), '-trusted', ca];
         if (pems.length > 1)
             args.push('-untrusted', await put(dir, 'chain.pem', pems.slice(1).join('')));
-        await openssl([...args, leafPath]);
+        try {
+            await openssl([...args, leafPath]);
+        }
+        catch (error) {
+            // Names which authority issued the printer's certificate, so a missing trust entry can be told from a malformed one.
+            const issuer = (/(?:^|\n)CN=([^\n]*)/.exec(leaf.issuer)?.[1] ?? '').replace(/[^A-Za-z0-9 _.:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const said = [error instanceof SigningError ? error.detail : '', issuer ? `issuer ${issuer}` : '', `${pems.length} certificate${pems.length === 1 ? '' : 's'} sent`].filter(Boolean).join(' | ');
+            throw new SigningError('SIGNING_PKI_VERIFICATION_FAILED', said);
+        }
     });
     return { publicKey: leaf.publicKey, notBefore: Math.max(...[...certificates, ...trust.map(cert)].map(c => Date.parse(c.validFrom))), expiresAt };
 }

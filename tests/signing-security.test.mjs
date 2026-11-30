@@ -78,6 +78,8 @@ test('device identity and independent trust fail closed', async () => {
   // A chain supplied in a reply is untrusted; a separate CA must verify it.
   openssl(['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'other.key', '-out', 'other.pem', '-days', '10', '-subj', '/CN=Other Device CA', '-addext', 'basicConstraints=critical,CA:true', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], f.dir);
   await assert.rejects(validateDeviceMaterial(f.device, utf8(join(f.dir, 'other.pem')), 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
+  // The failure says why, and who issued the printer's certificate, in public words only.
+  await assert.rejects(validateDeviceMaterial(f.device, utf8(join(f.dir, 'other.pem')), 'SERIAL1234', Date.now()), error => /^error \d+ at \d depth lookup: .+ \| issuer .+ \| \d certificates? sent$/.test(error.detail) && !/BEGIN|[+/=]{2}/.test(error.detail));
   openssl(['ca', '-gencrl', '-config', 'ca.cnf', '-cert', 'other.pem', '-keyfile', 'other.key', '-out', 'other.crl'], f.dir);
   await assert.rejects(app('app', utf8(join(f.dir, 'other.crl'))), /SIGNING_PKI_VERIFICATION_FAILED/, 'a CRL for another issuer cannot cover the pinned leaf');
   const crlDer = Buffer.from(f.crl.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''), 'base64');
@@ -188,6 +190,9 @@ test('rejected/untrusted installs and expiry expose only repair codes; disconnec
   const install = await session.beginInstall('generation');
   assert.equal(await session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'generation', reply: { security: { command: 'app_cert_install', sequence_id: install.sequence, result: 'SUCCESS', printer_cert: 'PRIVATE SENSITIVE BAD INPUT' } } }), false);
   assert.equal(session.readiness().state, 'BLOCKED'); assert.doesNotMatch(JSON.stringify(session.readiness()), /PRIVATE|BEGIN|SERIAL/);
+  const refusedInstall = await session.beginInstall('refused');
+  assert.equal(await session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'refused', reply: { security: { command: 'app_cert_install', sequence_id: refusedInstall.sequence, result: 'FAIL', reason: 'cert <not>\ntrusted', printer_cert: 'PRIVATE' } } }), false);
+  assert.deepEqual([session.readiness().state, session.readiness().reason, session.readiness().printerSaid], ['BLOCKED', 'SIGNING_INSTALL_REJECTED', 'FAIL | cert not trusted']);
   const next = await session.beginInstall('next');
   const reply = { security: { command: 'app_cert_install', sequence_id: next.sequence, result: 'SUCCESS', printer_cert: f.device } };
   const accepting = session.acceptInstallReply({ topic: 'device/SERIAL1234/report', generation: 'next', reply });
@@ -210,7 +215,7 @@ test('first setup chooses a random bounded starting point, then persists and ref
   await assert.rejects(run(process.execPath, ['scripts/signing-setup.mjs', directory]), /SIGNING_SETUP_FAILED/);
   assert.equal(await new SequenceStore(directory).next(), String(initial + 2));
 });
-test('device path validation enforces CA path-length constraints and leaf key usage', async () => {
+test('device path validation enforces CA path-length constraints and the leaf identity', async () => {
   f.put('intermediate.ext', 'basicConstraints=critical,CA:true,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
   openssl(['req', '-new', '-newkey', 'rsa:2048', '-noenc', '-keyout', 'intermediate.key', '-out', 'intermediate.csr', '-subj', '/CN=Forbidden Subordinate CA'], f.dir);
   openssl(['x509', '-req', '-in', 'intermediate.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '0x2001', '-days', '10', '-extfile', 'intermediate.ext', '-out', 'intermediate.pem'], f.dir);
@@ -218,9 +223,12 @@ test('device path validation enforces CA path-length constraints and leaf key us
   openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'intermediate.pem', '-CAkey', 'intermediate.key', '-set_serial', '0x2002', '-days', '10', '-extfile', 'nested.ext', '-out', 'nested.pem'], f.dir);
   const chain = utf8(join(f.dir, 'nested.pem')) + utf8(join(f.dir, 'intermediate.pem'));
   await assert.rejects(validateDeviceMaterial(chain, f.ca, 'SERIAL1234', Date.now()), /SIGNING_PKI_VERIFICATION_FAILED/);
-  // App leaf is RSA but lacks device field-encryption usage; a matching CN alone
-  // must not substitute for the separately checked key constraint.
-  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'app.pem')), f.ca, 'Signing Application', Date.now()), /SIGNING_KEY_USAGE_REQUIRED/);
+  // A printer's leaf is not asked for a key usage (an A1's has none for encipherment); its chain and its
+  // serial as common name identify it, so a leaf with the wrong name or outside the trust is still refused.
+  f.put('plain.ext', 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n');
+  openssl(['x509', '-req', '-in', 'device.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '0x2003', '-days', '10', '-extfile', 'plain.ext', '-out', 'plain.pem'], f.dir);
+  assert.equal((await validateDeviceMaterial(utf8(join(f.dir, 'plain.pem')), f.ca, 'SERIAL1234', Date.now())).publicKey.asymmetricKeyType, 'rsa');
+  await assert.rejects(validateDeviceMaterial(utf8(join(f.dir, 'plain.pem')), f.ca, 'OTHERSERIAL', Date.now()), /SIGNING_DEVICE_IDENTITY_MISMATCH/);
 });
 test('a process killed while owning the stable flock inode releases the next reservation', async () => {
   const directory = await counterDirectory('counter-held-lock');
@@ -314,4 +322,13 @@ test('device trust accepts the bounded eight-CA vendor bundle independently of c
   await assert.rejects(validateDeviceMaterial(f.device + roots.slice(1, 6).join(''), trust, 'SERIAL1234', Date.now()), /SIGNING_PEM_INVALID/);
   await assert.rejects(validateAppMaterial(f.key, f.chain + roots.slice(1, 6).join(''), f.crl, Date.now(), f.pin), /SIGNING_PEM_INVALID/);
   assert.throws(() => validateDeviceTrust(trust + ' '.repeat(128 * 1024)), /SIGNING_PEM_INVALID/);
+});
+test('the Studio window keeps install and command ids where an A1 or P1S accepts them', async () => {
+  const directory = await counterDirectory('counter-window');
+  const windowed = new SequenceStore(directory, true);
+  const install = Number(await windowed.next('install')), first = Number(await windowed.next()), second = Number(await windowed.next());
+  assert.ok(install >= 25000 && install <= 29999, String(install));
+  assert.ok(first >= 20000 && first <= 24999 && second >= 20000 && second <= 24999, `${first} ${second}`);
+  assert.equal(second, first === 24999 ? 20000 : first + 1);
+  assert.ok(Number(await new SequenceStore(directory).next()) > 20000);
 });

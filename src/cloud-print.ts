@@ -45,6 +45,20 @@ async function json(response: Response): Promise<Obj> {
   if (data.error !== undefined && data.error !== null && data.error !== '' && data.error !== false) throw new Error('Cloud service rejected the request.');
   return data;
 }
+/** What the cloud said about a refused request: its code and messages only, shortened and made plain text. */
+async function refusalDetail(response: Response): Promise<string> {
+  const plain = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+  try {
+    const text = (await response.text()).slice(0, 4096);
+    let body: unknown;
+    // A missing or mistyped field is answered in plain text, such as: field "amsMapping2[0].amsId" is not set
+    try { body = JSON.parse(text); } catch { const said = /^[^<{[]/.test(text.trim()) ? plain(text) : ''; return said ? ` The cloud answered: ${said}.` : ''; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return '';
+    const data = body as Obj;
+    const parts = [...new Set(['code', 'error', 'message', 'msg', 'detail', 'details', 'reason'].map(key => plain(data[key])).filter(Boolean))];
+    return parts.length ? ` The cloud answered: ${parts.join(' | ')}.` : '';
+  } catch { return ''; }
+}
 /** Mutations are never retried. In particular POST /my/task is itself a print dispatch. */
 export async function submitCloudPrint(o: CloudPrintOptions): Promise<{ projectId: string; taskId: string; dispatch: 'unconfirmed'; cover_source: 'selected_plate_config'; cover_processing: 'unconfirmed' }> {
   const signal = AbortSignal.any([o.signal ?? new AbortController().signal, AbortSignal.timeout(300000)]);
@@ -68,7 +82,11 @@ export async function submitCloudPrint(o: CloudPrintOptions): Promise<{ projectI
     if (dispatch) o.onDispatch();
     try { response = await fetcher(o.api + path, request); }
     catch { throw new Error(method === 'GET' ? 'Cloud print read failed.' : 'Cloud print write outcome is uncertain; inspect the account and printer before retrying.'); }
-    if (!response.ok) throw new Error(`Cloud print ${method} returned HTTP ${response.status}${method === 'GET' ? '.' : '; inspect the account and printer before retrying.'}`);
+    if (!response.ok) {
+      // Says which step was refused and why, without the account's project or ticket ids.
+      const step = dispatch ? 'print task' : path.startsWith('/v1/iot-service/api/user/project') ? 'project' : path.startsWith('/v1/iot-service/api/user/notification') ? 'upload notice' : 'upload address';
+      throw new Error(`Cloud print ${method} returned HTTP ${response.status} for the ${step}${method === 'GET' ? '.' : '; inspect the account and printer before retrying.'}${await refusalDetail(response)}`);
+    }
     try { return await json(response); } catch { throw new Error(method === 'GET' ? 'Invalid cloud response.' : 'Invalid cloud write response; inspect the account and printer before retrying.'); }
   };
   const put = async (url: string, content: Buffer): Promise<void> => {

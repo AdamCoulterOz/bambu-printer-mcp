@@ -12,10 +12,29 @@ export declare class BambuPrinterMCPServer {
     private stlManipulator;
     private readonly runtimeConfig;
     private httpRuntime?;
+    private queue?;
+    private queueHomeAssistant?;
+    private queueTools;
     private shuttingDown;
     private shutdownExitCode;
     private readonly confirmationTimeoutMs;
     constructor();
+    /**
+     * The print queue reaches printers only through this server's own tools, as
+     * any client does, so a queued print passes the same inspection and fresh
+     * printer checks as print_3mf. This client declares no elicitation: a step
+     * that needs a person's confirmation fails instead of being answered here.
+     */
+    private internalClient;
+    private callOwnTool;
+    private readOwnTool;
+    private queuePrinters;
+    private libraryCache;
+    private queueLibrary;
+    private queueLive;
+    private queueTrays;
+    private queuePrint;
+    private setupQueue;
     /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
     private createProtocolServer;
     /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */

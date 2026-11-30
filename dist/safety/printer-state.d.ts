@@ -26,7 +26,7 @@ export interface PrinterStateRequirements {
     nozzleTypes?: string[];
     nozzleFlows?: string[];
 }
-interface ReportedNozzle {
+export interface ReportedNozzle {
     index: number;
     diameter: number;
     type?: string;
@@ -63,8 +63,11 @@ export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
 export declare function isFinishedIdleJob(raw: Record<string, any>, model: string): boolean;
+export declare const nozzleToken: (value: unknown) => string;
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
 export declare function unchippedNozzles(raw: unknown): number[];
+/** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
+export declare function reportedNozzles(raw: Record<string, any>): ReportedNozzle[];
 export type HmsEntry = {
     attr: number;
     code: number;

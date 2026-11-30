@@ -7,7 +7,9 @@ import { X509Certificate, type KeyObject } from 'node:crypto';
 export declare const APP_CA_SHA256 = "0569df45e97c9e5b3ea1eaa0c73b0d1f65f33579f1542870ec5845a134747978";
 export declare class SigningError extends Error {
     readonly code: string;
-    constructor(code: string);
+    readonly detail?: string | undefined;
+    /** detail: public diagnostic words only (a verification error, an issuer name); never key material. */
+    constructor(code: string, detail?: string | undefined);
 }
 export declare const fail: (code: string) => never;
 export declare function pemBlocks(input: string, label: 'CERTIFICATE' | 'X509 CRL', maximum?: number): string[];
