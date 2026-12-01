@@ -8,7 +8,7 @@ import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { modelCapabilities } from "../dist/queue/capabilities.js";
-import { QueueDispatcher } from "../dist/queue/dispatcher.js";
+import { QueueDispatcher, StaleCommandError, queueRevision } from "../dist/queue/dispatcher.js";
 import { assertOwned, bedTypeArgument, hardwareSteps, isDue, maintenanceFor, markMaintenanceDone, recordPrint, samePlate } from "../dist/queue/equipment.js";
 import { HomeAssistantLink, homeAssistantConfig, notificationAction, parseNotificationAction } from "../dist/queue/home-assistant.js";
 import { planSetup, sameColour } from "../dist/queue/setup.js";
@@ -43,7 +43,7 @@ async function harness(t, jobs, options = {}) {
     library: async () => world.library ?? null,
     print: async (_printer, queued, slots, signal) => { world.prints.push({ id: queued.id, slots }); world.printSignal = signal; return world.printResult; },
     notify: async note => { world.notes.push(note); },
-    publish: async snapshot => { world.published.push(snapshot); },
+    publish: async snapshot => { world.published.push(snapshot); return world.publishFails ? false : undefined; },
     now: () => world.now,
   }, () => {});
   const head = () => store.read().printers[printer.serial].jobs[0];
@@ -332,10 +332,141 @@ test("phone buttons and Home Assistant commands drive the queue", async t => {
   assert.equal(world.prints.length, 0, "an unknown token does nothing");
   await dispatcher.command({ source: "notification", action: "ready", token: head().setup_token });
   assert.equal(world.prints.length, 1);
-  await dispatcher.command({ source: "event", action: "confirm_ready", serial: "039TEST", data: {} });
+  const event = (action, revision = world.published.at(-1).revision) => dispatcher.command({ source: "event", action, serial: "039TEST", data: { serial: "039TEST", action, revision } });
+  await event("confirm_ready");
   assert.match(world.notes.at(-1).message, /already printing/);
-  await dispatcher.command({ source: "event", action: "pause", serial: "039TEST", data: {} });
+  await event("pause");
   assert.equal(dispatcher.store.read().printers["039TEST"].paused, true);
+});
+
+test("a Home Assistant command must name the view of the queue it answers", async t => {
+  const { dispatcher, world, head, store, printer } = await harness(t, [job("a"), job("b")]);
+  const event = (action, revision) => dispatcher.command({ source: "event", action, serial: "039TEST", data: { serial: "039TEST", action, ...(revision === undefined ? {} : { revision }) } });
+  const shown = () => world.published.at(-1).revision;
+  await dispatcher.tick();
+  assert.equal(head().state, "awaiting_setup");
+  assert.match(shown(), /^[0-9a-f]{32}$/);
+  // Every queued job is published in order, for a view of all printers together.
+  assert.deepEqual(world.published.at(-1).job_list, [
+    { id: "a", name: "Part a", project: "Demo", quantity: 1, completed: 0, state: "awaiting_setup" },
+    { id: "b", name: "Part b", project: "Demo", quantity: 1, completed: 0, state: "queued" }]);
+  assert.equal(shown(), dispatcher.snapshot(printer).revision);
+
+  // No identity, or a malformed one: refused for every action, and the person is told. Nothing is sent to the printer.
+  for (const [action, revision] of [["confirm_ready", undefined], ["use_loaded", undefined], ["pause", undefined], ["skip", undefined], ["confirm_ready", 5], ["confirm_ready", "not-hex"], ["confirm_ready", ""]]) {
+    await event(action, revision);
+    assert.match(world.notes.at(-1).message, /did not say which view/);
+  }
+  assert.equal(world.prints.length, 0);
+  assert.deepEqual([head().id, head().state, store.read().printers["039TEST"].paused], ["a", "awaiting_setup", false]);
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: undefined } }), error => error instanceof StaleCommandError && error.kind === "missing");
+
+  // A view this service never sent.
+  await assert.rejects(dispatcher.control("A1", "pause", { revision: "f".repeat(32) }), error => error instanceof StaleCommandError && error.kind === "unknown");
+  assert.equal(store.read().printers["039TEST"].paused, false);
+
+  // Stale backend snapshot: the queue is edited and Home Assistant has not been sent the change yet,
+  // so the person pressed Ready on exactly what they were last given. Nothing starts and the new view is sent.
+  const before = shown(), sent = world.published.length;
+  await store.update(state => { const queue = queueFor(state, "039TEST"); const first = queue.jobs.shift(); resetJob(first); queue.jobs.push(first); });
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: before } }), error => error instanceof StaleCommandError && error.kind === "backend_snapshot_stale" && /changed after Home Assistant was last updated/.test(error.message));
+  assert.equal(world.prints.length, 0);
+  assert.equal(world.published.length, sent + 1, "the current view was sent again");
+  assert.notEqual(shown(), before);
+  assert.equal(world.published.at(-1).current.id, "b");
+
+  // Stale dashboard: the backend has already delivered a newer view, and the command still names the old one.
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: before } }), error => error instanceof StaleCommandError && error.kind === "dashboard_stale" && /earlier view/.test(error.message));
+  await event("skip", before);
+  assert.match(world.notes.at(-1).message, /earlier view/);
+  assert.equal(head().id, "b");
+  assert.equal(world.prints.length, 0);
+
+  // The current view is accepted, and still goes through the printer checks: a busy printer starts nothing.
+  await dispatcher.tick();
+  assert.equal(head().state, "awaiting_setup");
+  world.state = "RUNNING";
+  const refused = await dispatcher.confirm("A1", { view: { revision: shown() } });
+  assert.equal(refused.started, false);
+  assert.equal(world.prints.length, 0);
+  // That refusal asked again, which is a new request: the view from before it is now an earlier one.
+  const old = world.published.at(-2).revision;
+  world.state = "IDLE";
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: old } }), error => error instanceof StaleCommandError && error.kind === "dashboard_stale");
+  const started = await dispatcher.confirm("A1", { view: { revision: shown() } });
+  assert.deepEqual([started.started, started.job_id, world.prints.length], [true, "b", 1]);
+  // Ready pressed twice: the second press names the view from before the start.
+  await event("confirm_ready", old);
+  assert.equal(world.prints.length, 1);
+});
+
+test("a view Home Assistant never received does not count as the one it is showing", async t => {
+  const { dispatcher, world, head, store } = await harness(t, [job("a"), job("b")]);
+  await dispatcher.tick();
+  const delivered = world.published.at(-1).revision;
+  // The next publish fails, so Home Assistant still shows the delivered view while the queue has moved on.
+  world.publishFails = true;
+  await dispatcher.control("A1", "skip");
+  await dispatcher.tick();
+  assert.equal(head().id, "b");
+  const undelivered = world.published.at(-1).revision;
+  assert.notEqual(undelivered, delivered);
+  world.publishFails = false;
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: delivered } }), error => error instanceof StaleCommandError && error.kind === "backend_snapshot_stale");
+  assert.equal(world.prints.length, 0);
+  const started = await dispatcher.confirm("A1", { view: { revision: world.published.at(-1).revision } });
+  assert.deepEqual([started.started, started.job_id], [true, "b"]);
+  assert.equal(store.read().printers["039TEST"].jobs[1].state, "queued");
+});
+
+test("a queue edit that lands between the revision check and the action stops the command", async t => {
+  const { dispatcher, world, head, store, printer } = await harness(t, [job("a"), job("b"), job("c")]);
+  await dispatcher.tick();
+  const revision = dispatcher.snapshot(printer).revision;
+  // A queue tool removes the front job without the dispatcher's lock, just as the command arrives.
+  const removal = store.update(state => { queueFor(state, "039TEST").jobs.shift(); });
+  await assert.rejects(dispatcher.control("A1", "skip", { revision }), error => error instanceof StaleCommandError && /nothing was done/.test(error.message));
+  await removal;
+  assert.deepEqual(store.read().printers["039TEST"].jobs.map(entry => entry.id), ["b", "c"], "the other job was not moved");
+  // The same for Ready: the job the person answered for is gone, so nothing starts.
+  await dispatcher.tick();
+  assert.equal(head().id, "b");
+  const ready = dispatcher.snapshot(printer).revision;
+  world.onStatus = async () => { world.onStatus = undefined; await store.update(state => { queueFor(state, "039TEST").jobs.pop(); }); };
+  await assert.rejects(dispatcher.confirm("A1", { view: { revision: ready } }), /changed while the printer was being checked/);
+  assert.equal(world.prints.length, 0);
+});
+
+test("the revision follows what a command could act on, not the printer's own state", async t => {
+  const queue = { paused: false, jobs: [job("a", { state: "awaiting_setup", setup_token: "1".repeat(16) }), job("b")] };
+  const base = queueRevision("S", queue, []);
+  assert.equal(base, queueRevision("S", structuredClone(queue), []));
+  const changed = change => { const copy = structuredClone(queue); change(copy); return queueRevision("S", copy, []); };
+  for (const change of [q => { q.paused = true; }, q => { q.jobs[0].setup_token = "2".repeat(16); }, q => { q.jobs[0].state = "starting"; }, q => { q.jobs.reverse(); },
+    q => { q.jobs.pop(); }, q => { q.jobs[1].quantity = 3; }, q => { q.jobs[0].completed = 1; }]) assert.notEqual(changed(change), base);
+  assert.notEqual(queueRevision("T", queue, []), base);
+  assert.notEqual(queueRevision("S", queue, ["Wash the build plate"]), base);
+  assert.equal(changed(q => { q.jobs[0].detail = "x"; q.jobs[0].saw_running = true; }), base);
+  const { dispatcher, world, printer } = await harness(t, [job("a")]);
+  await dispatcher.tick();
+  const revision = dispatcher.snapshot(printer).revision;
+  world.state = "FINISH"; await dispatcher.tick();
+  assert.equal(dispatcher.snapshot(printer).revision, revision);
+});
+
+test("a replaced notification's button starts nothing and says so", async t => {
+  const { dispatcher, world, head } = await harness(t, [job("a")]);
+  await dispatcher.tick();
+  const first = head().setup_token;
+  world.state = "RUNNING";
+  await dispatcher.confirm("A1", { token: first });
+  assert.notEqual(head().setup_token, first);
+  world.state = "IDLE";
+  const notes = world.notes.length;
+  await dispatcher.command({ source: "notification", action: "ready", token: first });
+  assert.equal(world.prints.length, 0);
+  assert.equal(world.notes.length, notes + 1);
+  assert.match(world.notes.at(-1).message, /no longer the current request/);
 });
 
 test("the Home Assistant link notifies, publishes and turns events into commands", async t => {
@@ -380,8 +511,8 @@ test("the Home Assistant link notifies, publishes and turns events into commands
   assert.equal(connected, 1);
   message({ type: "event", event: { event_type: "mobile_app_notification_action", data: { action: "BAMBUQ_READY_0123456789abcdef" } } });
   message({ type: "event", event: { event_type: "mobile_app_notification_action", data: { action: "SOMETHING_ELSE" } } });
-  message({ type: "event", event: { event_type: "bambu_lab_print_queue_command", data: { serial: "039test", action: "pause" } } });
-  assert.deepEqual(commands, [{ source: "notification", action: "ready", token: "0123456789abcdef" }, { source: "event", action: "pause", serial: "039TEST", data: { serial: "039test", action: "pause" } }]);
+  message({ type: "event", event: { event_type: "bambu_lab_print_queue_command", data: { serial: "039test", action: "pause", revision: "ab".repeat(16) } } });
+  assert.deepEqual(commands, [{ source: "notification", action: "ready", token: "0123456789abcdef" }, { source: "event", action: "pause", serial: "039TEST", data: { serial: "039test", action: "pause", revision: "ab".repeat(16) } }]);
 });
 
 test("the server offers the queue tools, keeps equipment and refuses a file that is not a checked slice", async t => {

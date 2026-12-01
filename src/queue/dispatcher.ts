@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { hardwareSteps, maintenanceFor, maintenanceSteps, markMaintenanceDone, recordPrint, setupSteps, isDue } from "./equipment.js";
 import type { QueueCommand, QueueNotification } from "./home-assistant.js";
 import { planSetup, stepsText, type LibraryReel, type LoadedTray } from "./setup.js";
-import { QueueError, QueueStore, finishJob, newId, queueFor, resetJob, type QueueJob, type QueueState, type SetupStep } from "./store.js";
+import { QueueError, QueueStore, finishJob, newId, queueFor, resetJob, type PrinterQueue, type QueueJob, type QueueState, type SetupStep } from "./store.js";
 
 /**
  * Runs each printer's queue. For the job at the front it waits for the printer
@@ -25,6 +26,7 @@ export interface QueuePorts {
   library(): Promise<LibraryReel[] | null>;
   print(printer: PrinterRef, job: QueueJob, amsSlots: number[], signal?: AbortSignal): Promise<PrintResult>;
   notify?(notification: QueueNotification): Promise<unknown>;
+  /** Resolves false when the snapshot is known not to have been delivered. */
   publish?(snapshot: Record<string, unknown>): Promise<unknown>;
   now?(): number;
 }
@@ -33,7 +35,35 @@ const FREE_STATES = new Set(["IDLE", "FINISH", "FAILED"]);
 /** How long after a start the printer may still show its old state before the start is doubted. */
 const START_GRACE_MS = 10 * 60_000;
 const REPUBLISH_MS = 5 * 60_000;
+/** How many earlier views and requests are remembered, to tell an old one from one this service never issued. */
+const REMEMBERED = 64;
 const short = (text: string, max = 400) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+/**
+ * Identifies one view of a printer's queue: which jobs are queued, how many copies are left, whether it
+ * is paused, what the job at the front is waiting for and, when it is waiting for the person, the exact
+ * setup request they were shown. Any change a command could act on gives a new revision. The printer's
+ * own reported state is left out, so a status poll does not make a view stale.
+ */
+export function queueRevision(serial: string, queue: PrinterQueue, maintenanceDue: string[]): string {
+  const head = queue.jobs[0];
+  return createHash("sha256").update(JSON.stringify([
+    serial, queue.paused, queue.jobs.map(job => [job.id, job.quantity, job.completed]),
+    head ? [head.state, head.setup_token] : null, maintenanceDue,
+  ])).digest("hex").slice(0, 32);
+}
+
+/**
+ * A command that named no view of the queue, or one that is no longer the current view. Nothing was done.
+ * - missing: the command carried no usable identity.
+ * - backend_snapshot_stale: it named the view this service last delivered, but the queue has changed
+ *   since and that change had not been delivered yet. The person saw what they were given.
+ * - dashboard_stale: it named an earlier view; this service has already delivered a newer one.
+ * - unknown: it named nothing this service remembers issuing (for example from before a restart).
+ */
+export class StaleCommandError extends QueueError {
+  constructor(readonly kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown", message: string) { super(message); }
+}
 
 export type ConfirmResult =
   | { started: true; job_id: string; name: string; copy: number; quantity: number; ams_slots: number[]; matches: unknown[] }
@@ -45,6 +75,10 @@ export class QueueDispatcher {
   /** Each printer's state as last read, for display: it also shows a print the queue did not start. */
   private readonly seen = new Map<string, string | null>();
   private readonly published = new Map<string, { body: string; at: number }>();
+  /** Per printer: revisions this service has sent, oldest first, and the last one known to have been delivered. */
+  private readonly issued = new Map<string, { revisions: string[]; delivered: string | null }>();
+  /** Setup requests recently shown on phones, with the printer each was for, so a replaced one can be answered. */
+  private readonly shown = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticking: Promise<void> | undefined;
 
@@ -167,6 +201,48 @@ export class QueueDispatcher {
     return { plan, steps, traysKnown };
   }
 
+  private remember(token: string, serial: string): void {
+    this.shown.set(token, serial);
+    while (this.shown.size > REMEMBERED) this.shown.delete(this.shown.keys().next().value!);
+  }
+
+  private revision(printer: PrinterRef, state: QueueState = this.store.read()): string {
+    return queueRevision(printer.serial, state.printers[printer.serial] ?? { paused: false, jobs: [] }, (state.maintenance[printer.serial] ?? []).filter(isDue).map(task => task.title));
+  }
+
+  /**
+   * Refuses a command unless it names the current view of the printer's queue. Called with the printer's
+   * lock held, so the view cannot change between this check and the action. On a refusal the current view
+   * is sent again, so the next press is made against what is true now. Returns the accepted revision:
+   * queue tools change the store without this lock, so the caller checks it once more inside the store
+   * change that carries out the command (see movedOn).
+   */
+  private async assertCurrentView(printer: PrinterRef, given: unknown): Promise<string> {
+    const state = this.store.read();
+    const current = this.revision(printer, state);
+    const named = typeof given === "string" && /^[0-9a-f]{16,64}$/.test(given) ? given : null;
+    if (named === current) return current;
+    const known = this.issued.get(printer.serial);
+    const head = state.printers[printer.serial]?.jobs[0];
+    const now = `${printer.name}'s queue is now ${String(this.snapshot(printer, state).status).replace(/_/g, " ")}${head ? ` with ${head.name} at the front` : ""}`;
+    const kind: StaleCommandError["kind"] = named === null ? "missing"
+      : known?.delivered === named ? "backend_snapshot_stale"
+      : known?.revisions.includes(named) ? "dashboard_stale" : "unknown";
+    await this.publish(printer, true);
+    throw new StaleCommandError(kind, kind === "missing"
+      ? `That command did not say which view of ${printer.name}'s queue it was answering, so nothing was done. Update the Bambu Lab integration in Home Assistant, or answer from the latest notification.`
+      : kind === "backend_snapshot_stale"
+        ? `The queue changed after Home Assistant was last updated, so nothing was done. ${now}. The current queue has been sent again; check it and press again.`
+        : kind === "dashboard_stale"
+          ? `That was for an earlier view of the queue, which has since moved on, so nothing was done. ${now}. Refresh and check it before pressing again.`
+          : `That command does not match any view of the queue this service remembers sending, so nothing was done. ${now}. The current queue has been sent again; check it and press again.`);
+  }
+
+  /** For use inside a store change: the queue is no longer the view a command was accepted for. */
+  private movedOn(printer: PrinterRef, state: QueueState, accepted: string | undefined): boolean {
+    return accepted !== undefined && this.revision(printer, state) !== accepted;
+  }
+
   /** Tells the person what to prepare for the job at the front, and waits for their confirmation. */
   private async requestSetup(printer: PrinterRef, jobId: string, nozzles: number[] | null, finished: string | null, note: SetupStep | null = null): Promise<void> {
     const current = this.store.read().printers[printer.serial]?.jobs.find(entry => entry.id === jobId);
@@ -177,7 +253,7 @@ export class QueueDispatcher {
       const entry = queueFor(state, printer.serial).jobs.find(candidate => candidate.id === jobId);
       if (!entry) return null;
       entry.state = "awaiting_setup"; entry.steps = all; entry.detail = note?.text ?? null;
-      entry.setup_token = newId(8); entry.notified_at = new Date(this.now()).toISOString();
+      entry.setup_token = newId(8); this.remember(entry.setup_token, printer.serial); entry.notified_at = new Date(this.now()).toISOString();
       entry.saw_running = false; entry.started_at = null;
       return structuredClone(entry);
     });
@@ -195,9 +271,10 @@ export class QueueDispatcher {
    * The person says the printer is prepared. Reads the printer again, and
    * starts the print only when every filament the job needs is loaded.
    */
-  confirm(serialOrName: string | undefined, options: { token?: string; useLoaded?: boolean; signal?: AbortSignal } = {}): Promise<ConfirmResult> {
+  confirm(serialOrName: string | undefined, options: { token?: string; view?: { revision: unknown }; useLoaded?: boolean; signal?: AbortSignal } = {}): Promise<ConfirmResult> {
     const printer = this.printer(serialOrName);
     return this.locked(printer.serial, async () => {
+      const accepted = options.view ? await this.assertCurrentView(printer, options.view.revision) : undefined;
       const queue = this.store.read().printers[printer.serial];
       const head = queue?.jobs[0];
       if (!head) throw new QueueError(`${printer.name} has nothing queued.`);
@@ -238,7 +315,7 @@ export class QueueDispatcher {
         const entered = await this.store.update(state => {
           const queue = queueFor(state, printer.serial);
           const job = queue.jobs[0];
-          if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown) return false;
+          if (queue.paused || job?.id !== head.id || job.state !== "awaiting_setup" || job.setup_token !== shown || this.movedOn(printer, state, accepted)) return false;
           job.state = "starting"; job.detail = null;
           return true;
         });
@@ -278,11 +355,14 @@ export class QueueDispatcher {
   }
 
   /** Queue controls that never send anything to a printer. */
-  control(serialOrName: string | undefined, action: string): Promise<Record<string, unknown>> {
+  control(serialOrName: string | undefined, action: string, view?: { revision: unknown }): Promise<Record<string, unknown>> {
     const printer = this.printer(serialOrName);
     return this.locked(printer.serial, async () => {
+      const accepted = view ? await this.assertCurrentView(printer, view.revision) : undefined;
       const dropped: string[] = [];
       const done = await this.store.update(state => {
+        // Nothing is saved when this throws, so a command accepted for one view never acts on another.
+        if (this.movedOn(printer, state, accepted)) throw new StaleCommandError("backend_snapshot_stale", `The queue for ${printer.name} changed while that command was being carried out, so nothing was done. Look at the queue again before pressing.`);
         const queue = queueFor(state, printer.serial);
         const head = queue.jobs[0];
         const need = (...states: QueueJob["state"][]) => {
@@ -330,14 +410,22 @@ export class QueueDispatcher {
       if (command.source === "notification") {
         const state = this.store.read();
         const serial = Object.keys(state.printers).find(key => state.printers[key].jobs[0]?.setup_token === command.token);
-        if (!serial) return;
+        if (!serial) {
+          // A button on a notification that has been replaced. It starts nothing; say so when the printer is known.
+          const was = this.shown.get(command.token);
+          if (was) { printer = this.printer(was); throw new QueueError("That notification is no longer the current request, so nothing was done. Look at the latest notification."); }
+          this.log("[Print queue] A notification button named a request this service does not know; nothing was done.");
+          return;
+        }
         printer = this.printer(serial);
         if (command.action === "pause") await this.control(serial, "pause");
         else await this.confirm(serial, { token: command.token, useLoaded: command.action === "use_loaded" });
       } else {
         printer = this.printer(command.serial);
-        if (command.action === "confirm_ready" || command.action === "use_loaded") await this.confirm(command.serial, { useLoaded: command.action === "use_loaded" || command.data.use_loaded === true });
-        else await this.control(command.serial, command.action);
+        // Home Assistant shows a copy of the queue. Every command from it must name the view it answers.
+        const view = { revision: command.data.revision };
+        if (command.action === "confirm_ready" || command.action === "use_loaded") await this.confirm(command.serial, { view, useLoaded: command.action === "use_loaded" || command.data.use_loaded === true });
+        else await this.control(command.serial, command.action, view);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "The queue could not do that.";
@@ -356,12 +444,16 @@ export class QueueDispatcher {
       : head.state === "queued" ? "waiting_for_printer" : head.state === "awaiting_setup" ? "waiting_for_you" : head.state;
     return {
       printer: printer.name, serial: printer.serial, model: printer.model, status, paused: queue.paused,
+      // Names this view; a Home Assistant command must send it back (see queueRevision).
+      revision: queueRevision(printer.serial, queue, (state.maintenance[printer.serial] ?? []).filter(isDue).map(task => task.title)),
       // The printer's own reported state when last read (RUNNING, IDLE, FINISH, ...); null when it could not be read.
       printer_state: printerState,
       jobs: queue.jobs.length,
       copies_remaining: queue.jobs.reduce((sum, job) => sum + job.quantity - job.completed, 0),
       current: head ? { id: head.id, name: head.name, project: head.project, plate_index: head.plate_index, copy: Math.min(head.completed + 1, head.quantity), quantity: head.quantity, state: head.state, detail: head.detail } : null,
       steps: head?.steps.map(step => step.text) ?? [],
+      // Every queued job in order, for a view of all printers' queues together.
+      job_list: queue.jobs.slice(0, 50).map(job => ({ id: job.id, name: job.name, project: job.project, quantity: job.quantity, completed: job.completed, state: job.state })),
       next: queue.jobs.slice(1, 6).map(job => `${job.name}${job.quantity > 1 ? ` x${job.quantity - job.completed}` : ""}`),
       maintenance_due: (state.maintenance[printer.serial] ?? []).filter(isDue).map(task => task.title),
     };
@@ -374,7 +466,15 @@ export class QueueDispatcher {
     const last = this.published.get(printer.serial);
     if (!force && last && last.body === body && this.now() - last.at < REPUBLISH_MS) return;
     this.published.set(printer.serial, { body, at: this.now() });
-    await this.ports.publish(snapshot);
+    const revision = String(snapshot.revision);
+    const known = this.issued.get(printer.serial) ?? { revisions: [], delivered: null };
+    this.issued.set(printer.serial, known);
+    if (known.revisions[known.revisions.length - 1] !== revision) known.revisions.push(revision);
+    if (known.revisions.length > REMEMBERED) known.revisions.splice(0, known.revisions.length - REMEMBERED);
+    // A publish that reports false did not reach Home Assistant, which is therefore still showing an earlier view.
+    let delivered: unknown;
+    try { delivered = await this.ports.publish(snapshot); } catch { delivered = false; }
+    if (delivered !== false) known.delivered = revision;
   }
 
   /** Publishes every printer again, for a Home Assistant that has just (re)connected. */
