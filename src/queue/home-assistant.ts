@@ -15,6 +15,8 @@ import fs from "node:fs";
  */
 export const QUEUE_EVENT = "bambu_lab_print_queue";
 export const QUEUE_COMMAND_EVENT = "bambu_lab_print_queue_command";
+/** What checking a ticked task found, for the integration's to-do list. */
+export const TASK_CHECK_EVENT = "bambu_lab_print_queue_task_check";
 const ACTION_PREFIX = "BAMBUQ_";
 
 export interface HomeAssistantConfig { url: string; token: string; notify: string[] }
@@ -62,6 +64,8 @@ export class HomeAssistantLink {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private attempts = 0;
   private nextId = 1;
+  /** Other services' command events, such as AMS drying, sharing this connection. */
+  private readonly handlers = new Map<string, (data: Record<string, unknown>) => void>();
 
   constructor(
     private readonly config: HomeAssistantConfig,
@@ -108,6 +112,18 @@ export class HomeAssistantLink {
     catch (error) { this.log(`[Print queue] Publishing to Home Assistant failed: ${error instanceof Error ? error.message : "unknown error"}`); return false; }
   }
 
+  /** Fires any event, for another service sharing this link. Resolves false when it was not delivered. */
+  async fire(eventType: string, body: Record<string, unknown>, label = "Home Assistant"): Promise<boolean> {
+    try { await this.post(`/api/events/${eventType}`, body); return true; }
+    catch (error) { this.log(`[${label}] Publishing to Home Assistant failed: ${error instanceof Error ? error.message : "unknown error"}`); return false; }
+  }
+
+  /** Also listens for this event type (call before listen). */
+  on(eventType: string, handler: (data: Record<string, unknown>) => void): void {
+    if (!/^[a-z0-9_]+$/.test(eventType)) throw new Error("Event types are lower case words and underscores.");
+    this.handlers.set(eventType, handler);
+  }
+
   /** Keeps one event subscription open, reconnecting with a growing delay. */
   listen(): void {
     if (!this.openSocket) { this.log("[Print queue] This Node.js has no WebSocket; Home Assistant buttons cannot confirm. Use queue_confirm_ready instead."); return; }
@@ -130,7 +146,7 @@ export class HomeAssistantLink {
       else if (message?.type === "auth_invalid") { this.log("[Print queue] Home Assistant rejected the access token."); this.stopped = true; socket.close(); }
       else if (message?.type === "auth_ok") {
         this.attempts = 0;
-        for (const event_type of ["mobile_app_notification_action", QUEUE_COMMAND_EVENT]) socket.send(JSON.stringify({ id: this.nextId++, type: "subscribe_events", event_type }));
+        for (const event_type of ["mobile_app_notification_action", QUEUE_COMMAND_EVENT, ...this.handlers.keys()]) socket.send(JSON.stringify({ id: this.nextId++, type: "subscribe_events", event_type }));
         this.onConnected();
       } else if (message?.type === "event") this.receive(message.event);
     });
@@ -143,6 +159,8 @@ export class HomeAssistantLink {
       if (parsed) this.onCommand({ source: "notification", ...parsed });
     } else if (event?.event_type === QUEUE_COMMAND_EVENT && typeof data.serial === "string" && typeof data.action === "string") {
       this.onCommand({ source: "event", action: data.action, serial: data.serial.toUpperCase(), data });
+    } else if (typeof event?.event_type === "string") {
+      this.handlers.get(event.event_type)?.(data);
     }
   }
 

@@ -14,6 +14,8 @@ import fs from "node:fs";
  */
 export const QUEUE_EVENT = "bambu_lab_print_queue";
 export const QUEUE_COMMAND_EVENT = "bambu_lab_print_queue_command";
+/** What checking a ticked task found, for the integration's to-do list. */
+export const TASK_CHECK_EVENT = "bambu_lab_print_queue_task_check";
 const ACTION_PREFIX = "BAMBUQ_";
 export function homeAssistantConfig(env) {
     const url = (env.BAMBU_QUEUE_HA_URL ?? "").trim().replace(/\/+$/, "");
@@ -51,6 +53,8 @@ export class HomeAssistantLink {
         this.stopped = false;
         this.attempts = 0;
         this.nextId = 1;
+        /** Other services' command events, such as AMS drying, sharing this connection. */
+        this.handlers = new Map();
     }
     async post(path, body) {
         const response = await this.http(`${this.config.url}${path}`, {
@@ -92,6 +96,23 @@ export class HomeAssistantLink {
             return false;
         }
     }
+    /** Fires any event, for another service sharing this link. Resolves false when it was not delivered. */
+    async fire(eventType, body, label = "Home Assistant") {
+        try {
+            await this.post(`/api/events/${eventType}`, body);
+            return true;
+        }
+        catch (error) {
+            this.log(`[${label}] Publishing to Home Assistant failed: ${error instanceof Error ? error.message : "unknown error"}`);
+            return false;
+        }
+    }
+    /** Also listens for this event type (call before listen). */
+    on(eventType, handler) {
+        if (!/^[a-z0-9_]+$/.test(eventType))
+            throw new Error("Event types are lower case words and underscores.");
+        this.handlers.set(eventType, handler);
+    }
     /** Keeps one event subscription open, reconnecting with a growing delay. */
     listen() {
         if (!this.openSocket) {
@@ -132,7 +153,7 @@ export class HomeAssistantLink {
             }
             else if (message?.type === "auth_ok") {
                 this.attempts = 0;
-                for (const event_type of ["mobile_app_notification_action", QUEUE_COMMAND_EVENT])
+                for (const event_type of ["mobile_app_notification_action", QUEUE_COMMAND_EVENT, ...this.handlers.keys()])
                     socket.send(JSON.stringify({ id: this.nextId++, type: "subscribe_events", event_type }));
                 this.onConnected();
             }
@@ -149,6 +170,9 @@ export class HomeAssistantLink {
         }
         else if (event?.event_type === QUEUE_COMMAND_EVENT && typeof data.serial === "string" && typeof data.action === "string") {
             this.onCommand({ source: "event", action: data.action, serial: data.serial.toUpperCase(), data });
+        }
+        else if (typeof event?.event_type === "string") {
+            this.handlers.get(event.event_type)?.(data);
         }
     }
     stop() {

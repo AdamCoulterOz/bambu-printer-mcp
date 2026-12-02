@@ -63,6 +63,8 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   queue_edit: hints(false, true, false, false),
   queue_confirm_ready: START_PRINT,
   queue_control: hints(false, false, false, false),
+  // AMS drying: settings and checks; heating itself is decided by the service under its own checks.
+  ams_drying: hints(false, false, false, true),
   // Printer and cloud reads
   get_printer_status: READ_OUTSIDE,
   get_printer_filaments: READ_OUTSIDE,

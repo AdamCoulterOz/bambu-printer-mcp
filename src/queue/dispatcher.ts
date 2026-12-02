@@ -28,6 +28,8 @@ export interface QueuePorts {
   notify?(notification: QueueNotification): Promise<unknown>;
   /** Resolves false when the snapshot is known not to have been delivered. */
   publish?(snapshot: Record<string, unknown>): Promise<unknown>;
+  /** Tells Home Assistant what checking a ticked task found. */
+  report?(check: TaskCheck): Promise<unknown>;
   now?(): number;
 }
 
@@ -64,6 +66,17 @@ export function queueRevision(serial: string, queue: PrinterQueue, maintenanceDu
 export class StaleCommandError extends QueueError {
   constructor(readonly kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown", message: string) { super(message); }
 }
+
+/**
+ * What checking a ticked task found:
+ * - done: the printer shows it is done.
+ * - not_done: the printer shows it is not; `detail` says what is still missing.
+ * - person: only the person can know (clearing the bed, fitting a plate); their tick is taken as done.
+ * - gone: the queue no longer asks for it.
+ */
+export interface TaskCheck { serial: string; uid: string | null; kind: string; text: string; outcome: "done" | "not_done" | "person" | "gone"; detail: string | null }
+
+const PERSON_ONLY: ReadonlySet<SetupStep["kind"]> = new Set(["clear_bed", "fit_hotend", "fit_plate", "apply_glue", "maintenance"]);
 
 export type ConfirmResult =
   | { started: true; job_id: string; name: string; copy: number; quantity: number; ams_slots: number[]; matches: unknown[] }
@@ -403,6 +416,55 @@ export class QueueDispatcher {
     }).then(async result => { void this.tick(); return result; });
   }
 
+  /**
+   * The person ticked a task in Home Assistant. Checks it against the printer where the printer can tell:
+   * a filament step is checked against what is loaded now. A step only the person can know is taken as
+   * done on their word, and a ticked maintenance task is marked done. When every setup step is ticked
+   * (`allTicked`), this is the person saying the printer is ready: it confirms exactly as the Ready button
+   * does, with all of its checks, bound to the queue view the ticks were made on.
+   */
+  verifyTask(serialOrName: string, task: { kind: string; text: string; uid?: string | null; revision?: unknown; allTicked?: boolean }): Promise<TaskCheck> {
+    const printer = this.printer(serialOrName);
+    const check = (outcome: TaskCheck["outcome"], detail: string | null = null): TaskCheck =>
+      ({ serial: printer.serial, uid: task.uid ?? null, kind: task.kind, text: task.text, outcome, detail });
+    return this.locked(printer.serial, async (): Promise<TaskCheck> => {
+      const state = this.store.read();
+      const head = state.printers[printer.serial]?.jobs[0];
+      if (task.kind === "maintenance") {
+        const due = (state.maintenance[printer.serial] ?? []).filter(isDue).find(entry => entry.title === task.text);
+        if (!due) return check("gone");
+        await this.store.update(draft => { markMaintenanceDone(draft, printer.serial, [due.id]); });
+        await this.publish(printer);
+        return check("done", `Marked done: ${due.title}.`);
+      }
+      if (task.kind !== "setup") return check("person");
+      const step = head?.state === "awaiting_setup" ? head.steps.find(entry => entry.text === task.text) : undefined;
+      if (!head || !step) return check("gone");
+      if (step.kind === "load_filament" && step.position !== undefined) {
+        let trays: LoadedTray[];
+        try { trays = await this.ports.trays(printer); }
+        catch { return check("not_done", "The printer's loaded filaments could not be read, so this could not be checked. Untick and tick it again in a moment."); }
+        const plan = planSetup(head.setup.filaments, trays);
+        if (plan.missing.includes(step.position)) {
+          const filament = head.setup.filaments.find(entry => entry.position === step.position);
+          return check("not_done", `The AMS does not show ${filament?.label ?? "this filament"} loaded yet. Loaded now: ${trays.filter(tray => tray.loaded).map(tray => `${tray.label ?? `tray ${tray.slot}`}${tray.tray_type ? ` ${tray.tray_type}` : ""}`).join(", ") || "nothing"}.`);
+        }
+        return check("done");
+      }
+      return check(PERSON_ONLY.has(step.kind) ? "person" : "not_done", PERSON_ONLY.has(step.kind) ? null : "This step is checked when the print is confirmed.");
+    }).then(async result => {
+      if (task.allTicked && task.kind === "setup" && (result.outcome === "done" || result.outcome === "person")) {
+        try {
+          const confirmed = await this.confirm(printer.serial, { view: { revision: task.revision } });
+          if (!confirmed.started) return { ...result, outcome: "not_done" as const, detail: `Every step is ticked, but the print did not start: ${confirmed.reason}` };
+        } catch (error) {
+          return { ...result, outcome: "not_done" as const, detail: `Every step is ticked, but the print did not start: ${error instanceof Error ? error.message : "it could not be confirmed"}` };
+        }
+      }
+      return result;
+    });
+  }
+
   /** A phone button or Home Assistant command; failures go back to the phone, since nobody else is watching. */
   async command(command: QueueCommand): Promise<void> {
     let printer: PrinterRef | undefined;
@@ -424,6 +486,13 @@ export class QueueDispatcher {
         printer = this.printer(command.serial);
         // Home Assistant shows a copy of the queue. Every command from it must name the view it answers.
         const view = { revision: command.data.revision };
+        if (command.action === "verify_task") {
+          const data = command.data;
+          const result = await this.verifyTask(command.serial, { kind: String(data.kind ?? ""), text: String(data.text ?? ""),
+            uid: typeof data.uid === "string" ? data.uid : null, revision: data.revision, allTicked: data.all_ticked === true });
+          await this.ports.report?.(result);
+          return;
+        }
         if (command.action === "confirm_ready" || command.action === "use_loaded") await this.confirm(command.serial, { view, useLoaded: command.action === "use_loaded" || command.data.use_loaded === true });
         else await this.control(command.serial, command.action, view);
       }

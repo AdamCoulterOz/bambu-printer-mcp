@@ -2027,6 +2027,13 @@ export class BambuImplementation {
     };
   }
 
+  /** Publishes one validated print command over the direct MQTT connection (the AMS drying controller's unsigned route). */
+  async publishPrintCommand(host: string, serial: string, token: string, command: Record<string, unknown>): Promise<void> {
+    const printer = await this.getPrinter(host, serial, token);
+    assertOperationActive();
+    await printer.publish({ print: { ...command, sequence_id: String(Date.now()) } });
+  }
+
   async setAmsDrying(
     host: string,
     serial: string,

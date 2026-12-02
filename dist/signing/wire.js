@@ -14,6 +14,7 @@ const fields = {
     clean_print_error: [...common], print_speed: [...common, "param"],
     set_airduct: [...common, "modeId", "submode"], ams_get_rfid: [...common, "ams_id", "slot_id"],
     ams_control: [...common, "param", "ams_id"], skip_objects: [...common, "obj_list"],
+    ams_filament_drying: [...common, "ams_id", "temp", "cooling_temp", "duration", "humidity", "mode", "rotate_tray", "filament", "close_power_conflict"],
 };
 /** Encode a validated command with already-validated key material. Internal primitive only. */
 export function encodeSignedPrint(command, certId, appPrivateKey, devicePublicKey) {
@@ -26,6 +27,13 @@ export function encodeSignedPrint(command, certId, appPrivateKey, devicePublicKe
         throw new Error("Unsupported signed command field");
     if (command.command === "ams_control" && (!Number.isInteger(command.ams_id) || Number(command.ams_id) < 0 || (Number(command.ams_id) > 3 && command.ams_id !== 128) || !["start_drying", "stop_drying"].includes(String(command.param))))
         throw new Error("Invalid AMS drying command");
+    if (command.command === "ams_filament_drying") {
+        const start = command.mode === 1;
+        const ams = Number(command.ams_id);
+        if (!Number.isInteger(command.ams_id) || ams < 0 || (ams > 3 && (ams < 128 || ams > 135)) || (command.mode !== 0 && command.mode !== 1)
+            || (start && (!Number.isInteger(command.temp) || Number(command.temp) < 45 || Number(command.temp) > (ams >= 128 ? 85 : 65) || !Number.isInteger(command.duration) || Number(command.duration) < 1 || Number(command.duration) > 24)))
+            throw new Error("Invalid AMS drying command");
+    }
     if (command.command === "project_file" && command.nozzle_mapping !== undefined && (!Array.isArray(command.nozzle_mapping) || command.nozzle_mapping.length < 1 || command.nozzle_mapping.length > 64 || command.nozzle_mapping.some(value => !Number.isInteger(value) || Number(value) < 0 || Number(value) > 1)))
         throw new Error("Invalid nozzle mapping");
     const payload = { ...command };

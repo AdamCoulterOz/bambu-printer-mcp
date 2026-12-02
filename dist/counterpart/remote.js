@@ -105,6 +105,7 @@ export const REMOTE_SCOPES = {
     queue_edit: "print",
     queue_confirm_ready: "print",
     queue_control: "control",
+    ams_drying: "control",
     printer_equipment: "raw",
     printer_maintenance: "raw",
     account_list_filament_inventory: "raw",

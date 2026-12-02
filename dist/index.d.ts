@@ -15,6 +15,7 @@ export declare class BambuPrinterMCPServer {
     private queue?;
     private queueHomeAssistant?;
     private queueTools;
+    private drying?;
     private shuttingDown;
     private shutdownExitCode;
     private readonly confirmationTimeoutMs;
@@ -32,6 +33,12 @@ export declare class BambuPrinterMCPServer {
     private libraryCache;
     private queueLibrary;
     private queueLive;
+    /**
+     * Sends one AMS drying command for the drying controller, over the route other controls use:
+     * signed controls when they are selected, the native X2D route when it is installed, otherwise
+     * the direct MQTT connection.
+     */
+    private dryingSend;
     private queueTrays;
     private queuePrint;
     private setupQueue;

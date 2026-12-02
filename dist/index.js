@@ -6,10 +6,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { QueueDispatcher } from "./queue/dispatcher.js";
 import { bedTypeArgument } from "./queue/equipment.js";
-import { HomeAssistantLink, homeAssistantConfig } from "./queue/home-assistant.js";
+import { HomeAssistantLink, TASK_CHECK_EVENT, homeAssistantConfig } from "./queue/home-assistant.js";
 import { rgb as queueRgb } from "./queue/setup.js";
 import { QueueError, QueueStore, newId as newQueueId } from "./queue/store.js";
 import { QueueTools, isQueueTool, libraryReels, queueTools } from "./queue/tools.js";
+import { DryingController } from "./drying/controller.js";
+import { readPrinter } from "./drying/reading.js";
+import { DryingError, DryingStore } from "./drying/store.js";
+import { DRYING_COMMAND_EVENT, DRYING_EVENT, dryingTools, handleDryingTool, isDryingTool } from "./drying/tools.js";
 import { physicalProblems } from "./counterpart/visual-evidence.js";
 import { flightKey } from "./counterpart/flight-record.js";
 import { FLIGHT_RECORD_PROPERTIES, FLIGHT_RECORD_DESCRIPTION, FLIGHT_RECORD_OUTPUT_SCHEMA, flightReadOptions, flightRecordResult, FLIGHT_ASSESS_PROPERTIES, FLIGHT_ASSESS_REQUIRED, FLIGHT_ASSESS_DESCRIPTION, PRINT_EVIDENCE_GUIDANCE, visualSubmission } from "./counterpart/flight-tools.js";
@@ -1375,6 +1379,29 @@ export class BambuPrinterMCPServer {
             : raw.nozzle_diameter !== undefined ? [raw.nozzle_diameter].flat().map(Number) : [];
         return { state: status.connected === false ? null : state, nozzles: sizes.length && sizes.every((size) => Number.isFinite(size) && size > 0) ? sizes : null };
     }
+    /**
+     * Sends one AMS drying command for the drying controller, over the route other controls use:
+     * signed controls when they are selected, the native X2D route when it is installed, otherwise
+     * the direct MQTT connection.
+     */
+    async dryingSend(printer, command) {
+        const configured = PRINTER_REGISTRY.find(entry => entry.serial === printer.serial);
+        if (!configured)
+            throw new Error(`${printer.name} is not configured.`);
+        if (signedControlsRequested(process.env)) {
+            const config = await resolveSignedControlConfiguration(process.env, configured.host, configured.token, configured.serial);
+            if (!config)
+                throw new Error("Signed control configuration is unavailable.");
+            await sendSignedControl(config, configured.serial, command);
+            return;
+        }
+        if (configured.serial.toUpperCase().startsWith("20P") && bambuNativeUnavailableReason() === null) {
+            await sendCommandWithBambuNative({ host: configured.host, serial: configured.serial, token: configured.token,
+                messageJson: JSON.stringify({ print: { ...command, sequence_id: String(Date.now()) } }) });
+            return;
+        }
+        await this.bambu.publishPrintCommand(configured.host, configured.serial, configured.token, command);
+    }
     async queueTrays(printer) {
         const inventory = await this.readOwnTool("get_printer_filaments", { printer: printer.serial });
         return (Array.isArray(inventory.trays) ? inventory.trays : []).map((tray) => ({
@@ -1407,24 +1434,42 @@ export class BambuPrinterMCPServer {
     }
     setupQueue() {
         const dir = (process.env.BAMBU_QUEUE_DIR ?? "").trim();
-        if (dir) {
-            let link;
+        const dryingDir = (process.env.BAMBU_DRYING_DIR ?? "").trim();
+        let link;
+        if (dir || dryingDir) {
             try {
                 const config = homeAssistantConfig(process.env);
                 if (config)
-                    link = new HomeAssistantLink(config, command => { void this.queue?.command(command); }, undefined, undefined, undefined, () => { void this.queue?.publishAll(); });
+                    link = new HomeAssistantLink(config, command => { void this.queue?.command(command); }, undefined, undefined, undefined, () => { void this.queue?.publishAll(); void this.drying?.publishAll(); });
             }
             catch (error) {
                 console.error(`[Print queue] Home Assistant is not connected: ${error instanceof Error ? error.message : "configuration error"}`);
             }
             this.queueHomeAssistant = link;
+        }
+        if (dryingDir) {
+            this.drying = new DryingController(new DryingStore(path.resolve(dryingDir)), {
+                printers: () => this.queuePrinters(),
+                read: async (printer, fresh) => {
+                    const status = await this.readOwnTool("get_printer_status", { printer: printer.serial, detail: "full", ...(fresh ? { fresh: true } : {}) });
+                    if (status.connected === false || !status.raw || typeof status.raw !== "object")
+                        throw new Error("The printer could not be read.");
+                    return readPrinter(status.raw);
+                },
+                send: (printer, command) => this.dryingSend(printer, command),
+                ...(link ? { notify: notification => link.notify(notification), publish: snapshot => link.fire(DRYING_EVENT, snapshot, "AMS drying") } : {}),
+            });
+            link?.on(DRYING_COMMAND_EVENT, data => { void this.drying?.command(data); });
+        }
+        if (dir) {
             this.queue = new QueueDispatcher(new QueueStore(path.resolve(dir)), {
                 printers: () => this.queuePrinters(),
                 status: printer => this.queueLive(printer),
                 trays: printer => this.queueTrays(printer),
                 library: async () => libraryReels(await this.queueLibrary()),
                 print: (printer, job, slots, signal) => this.queuePrint(printer, job, slots, signal),
-                ...(link ? { notify: notification => link.notify(notification), publish: snapshot => link.publish(snapshot) } : {}),
+                ...(link ? { notify: notification => link.notify(notification), publish: snapshot => link.publish(snapshot),
+                    report: check => link.fire(TASK_CHECK_EVENT, { ...check }, "Print queue") } : {}),
             });
         }
         this.queueTools = new QueueTools(this.queue, {
@@ -2444,6 +2489,7 @@ export class BambuPrinterMCPServer {
                     AGENT_GUIDE_TOOL,
                     ...workspaceArtifactTools,
                     ...queueTools,
+                    ...dryingTools,
                     { name: "account_status", description: "Report whether a private cached Bambu account session exists; ready does not mean it was validated online.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
                     { name: "account_login", description: "Start a short-lived local browser login; credentials and verification codes are entered only in that browser.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "The Bambu account region." } }, required: ["region"], additionalProperties: false } },
                     { name: "account_setup_signing", description: "Explicitly issue or renew signing credentials. Automatic setup downloads one verified official package; supplied APK and private source files remain supported. Requires BAMBU_SIGNING_BOOTSTRAP_ENABLED=true and a private signing directory. Returns expiry; no secrets are accepted as arguments.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "Bambu region for issuance." }, method: { type: "string", enum: ["automatic", "apk", "files"], description: "Source method; omission preserves configured sources and otherwise selects automatic." } }, required: ["region"], additionalProperties: false } },
@@ -3709,6 +3755,16 @@ export class BambuPrinterMCPServer {
             extra.signal.throwIfAborted();
             const { name, arguments: requestedArgs } = request.params;
             // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
+            if (isDryingTool(name)) {
+                try {
+                    const result = await handleDryingTool(this.drying, requestedArgs ?? {});
+                    return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], structuredContent: result };
+                }
+                catch (error) {
+                    const message = error instanceof DryingError ? error.message : `AMS drying could not do that: ${error instanceof Error ? error.message : String(error)}`;
+                    return { isError: true, content: [{ type: "text", text: message }], structuredContent: { status: "error", message, tool: name } };
+                }
+            }
             if (isQueueTool(name)) {
                 try {
                     const result = await this.queueTools.handle(name, requestedArgs ?? {}, extra.signal);
@@ -5443,6 +5499,7 @@ export class BambuPrinterMCPServer {
         deadline.unref();
         try {
             this.queue?.stop();
+            this.drying?.stop();
             this.queueHomeAssistant?.stop();
             // Revoke client requests before cleaning up process-owned resources.
             const protocol = await Promise.allSettled([this.server.close(), this.httpRuntime?.close()]);
@@ -5492,8 +5549,12 @@ export class BambuPrinterMCPServer {
         if (this.queue) {
             const seconds = Number(process.env.BAMBU_QUEUE_POLL_SECONDS);
             this.queue.start(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
-            this.queueHomeAssistant?.listen();
         }
+        if (this.drying) {
+            const seconds = Number(process.env.BAMBU_DRYING_POLL_SECONDS);
+            this.drying.start(Number.isFinite(seconds) && seconds > 0 ? seconds : 60);
+        }
+        this.queueHomeAssistant?.listen();
     }
 }
 // Importing the owner for local protocol tests does not start a second service.

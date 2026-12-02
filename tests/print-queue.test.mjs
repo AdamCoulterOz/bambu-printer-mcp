@@ -605,3 +605,63 @@ test("a job sliced for a nozzle the printer does not have fitted is refused when
   fitted = async () => [{ index: 0, diameter: 0.4, type: "hardenedsteel", flow: "standard" }];
   assert.equal((await tools.handle("queue_add", { jobs: [{ file_path: file }] })).added.length, 1);
 });
+
+test("a ticked task is checked against the printer, and ticking every step confirms like Ready", async t => {
+  const { dispatcher, world, head, store, printer } = await harness(t, [job("a")], { trays: [tray(0, "GFA00", "PLA", "000000")] });
+  world.reports = [];
+  await dispatcher.tick();
+  const steps = head().steps;
+  const load = steps.find(step => step.kind === "load_filament");
+  const bed = steps.find(step => step.kind === "clear_bed");
+  const notYet = await dispatcher.verifyTask("A1", { kind: "setup", text: load.text, uid: "u1" });
+  assert.equal(notYet.outcome, "not_done");
+  assert.match(notYet.detail, /does not show White PETG HF loaded/);
+  assert.equal((await dispatcher.verifyTask("A1", { kind: "setup", text: bed.text })).outcome, "person");
+  assert.equal((await dispatcher.verifyTask("A1", { kind: "setup", text: "Something it never asked" })).outcome, "gone");
+  world.trays = [tray(1, "GFG02", "PETG", "FFFFFF")];
+  assert.equal((await dispatcher.verifyTask("A1", { kind: "setup", text: load.text })).outcome, "done");
+  assert.equal(world.prints.length, 0, "a single tick never starts a print");
+  // The last tick, with every step ticked, confirms against the view the ticks were made on.
+  const revision = world.published.at(-1).revision;
+  const last = await dispatcher.verifyTask("A1", { kind: "setup", text: bed.text, revision, allTicked: true });
+  assert.equal(last.outcome, "person");
+  assert.deepEqual(world.prints, [{ id: "a", slots: [1] }]);
+
+  // Ticked maintenance is marked done.
+  await store.update(state => { for (const task of maintenanceFor(state, printer.serial)) task.prints_since = 10_000; });
+  const due = store.read().maintenance[printer.serial][0];
+  assert.equal((await dispatcher.verifyTask("A1", { kind: "maintenance", text: due.title })).outcome, "done");
+  assert.equal(store.read().maintenance[printer.serial][0].prints_since, 0);
+});
+
+test("ticking every step on a view that has moved on starts nothing", async t => {
+  const { dispatcher, world, head } = await harness(t, [job("a")]);
+  await dispatcher.tick();
+  const bed = head().steps.find(step => step.kind === "clear_bed");
+  const result = await dispatcher.verifyTask("A1", { kind: "setup", text: bed.text, revision: "ab".repeat(16), allTicked: true });
+  assert.equal(result.outcome, "not_done");
+  assert.match(result.detail, /did not start/);
+  assert.equal(world.prints.length, 0);
+});
+
+test("the Home Assistant link also carries other services' events", async t => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, "token"), "secret-token\n");
+  const config = homeAssistantConfig({ BAMBU_QUEUE_HA_URL: "http://ha.local:8123", BAMBU_QUEUE_HA_TOKEN_FILE: path.join(dir, "token") });
+  const requests = [];
+  const sockets = [];
+  const openSocket = url => { const listeners = {}; const socket = { url, sent: [], addEventListener: (type, fn) => { listeners[type] = fn; }, send: data => socket.sent.push(JSON.parse(data)), close: () => {}, emit: (type, data) => listeners[type]?.(data) }; sockets.push(socket); return socket; };
+  const link = new HomeAssistantLink(config, () => {}, () => {}, async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true }; }, openSocket);
+  t.after(() => link.stop());
+  const drying = [];
+  link.on("bambu_lab_ams_drying_command", data => drying.push(data));
+  assert.throws(() => link.on("Bad Type", () => {}), /lower case/);
+  assert.equal(await link.fire("bambu_lab_ams_drying", { serial: "S" }), true);
+  assert.equal(requests[0].url, "http://ha.local:8123/api/events/bambu_lab_ams_drying");
+  link.listen();
+  const message = body => sockets[0].emit("message", { data: JSON.stringify(body) });
+  message({ type: "auth_ok" });
+  assert.ok(sockets[0].sent.some(sent => sent.event_type === "bambu_lab_ams_drying_command"));
+  message({ type: "event", event: { event_type: "bambu_lab_ams_drying_command", data: { serial: "S", action: "resume", ams_id: 0 } } });
+  assert.deepEqual(drying, [{ serial: "S", action: "resume", ams_id: 0 }]);
+});
