@@ -1,5 +1,9 @@
 # Decision history
 
+## 2026-12-02 — Deployment config moved out
+
+The ZimaOS deployment templates, OAuth gateway source and the 3D Printing plugin with its skill were specific to one installation, so they moved to the owner's private deployment repository. This repository keeps only the printer service. Their history stays here. No service was redeployed.
+
 ## 2026-11-26 — Orca runtime moved to the OrcaSlicer fork
 
 The hosted Orca runtime, gateway, build recipe and qualification notes now live only in the OrcaSlicer fork under `deploy/orca` on `codex/hosted-orca-mcp`, which builds from the qualified source merge `b1b1fb3`. This repository no longer carries that copy or its build workflow; it keeps the ZimaOS placement in `deploy/zimaos` and consumes the slicer service only through its published workspace contract. The previous all-in-one Orca Dockerfile was not carried over and remains in this repository's history. No service was redeployed.
