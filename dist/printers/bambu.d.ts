@@ -220,6 +220,8 @@ export declare class BambuImplementation {
         light: string;
         mode: string;
     }>;
+    /** Publishes one validated print command over the direct MQTT connection (the AMS drying controller's unsigned route). */
+    publishPrintCommand(host: string, serial: string, token: string, command: Record<string, unknown>): Promise<void>;
     setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number): Promise<any>;
     skipObjects(host: string, serial: string, token: string, objectIds: number[]): Promise<{
         status: string;

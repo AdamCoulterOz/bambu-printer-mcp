@@ -6,7 +6,7 @@
  * Callers MUST complete those checks before using it; it does not authorize dispatch.
  */
 import { type KeyObject } from "node:crypto";
-type Command = "gcode_line" | "project_file" | "pause" | "resume" | "stop" | "clean_print_error" | "print_speed" | "set_airduct" | "ams_get_rfid" | "ams_control" | "skip_objects";
+type Command = "gcode_line" | "project_file" | "pause" | "resume" | "stop" | "clean_print_error" | "print_speed" | "set_airduct" | "ams_get_rfid" | "ams_control" | "skip_objects" | "ams_filament_drying";
 type JsonValue = null | boolean | number | string | JsonValue[] | {
     [key: string]: JsonValue;
 };

@@ -287,6 +287,27 @@ The queue does not slice. A job that needs a different material or nozzle than i
 <details>
 <summary><strong>AMS (Automatic Material System) Setup</strong></summary>
 
+
+## Automatic AMS drying
+
+The service can look after the drying-capable AMS units (AMS 2 Pro and AMS HT) itself. It is off until `BAMBU_DRYING_DIR` names a private directory, and every unit starts in mode `off`. It shares the Home Assistant link of the [print queue](#print-queue) (`BAMBU_QUEUE_HA_URL`, `BAMBU_QUEUE_HA_TOKEN_FILE`, `BAMBU_QUEUE_HA_NOTIFY`). It reads each printer every `BAMBU_DRYING_POLL_SECONDS` (default 60).
+
+Humidity is judged as **absolute humidity** in g/m³, worked out from the AMS temperature and relative humidity. Unlike relative humidity, it does not fall just because the air warms up, so it shows whether the AMS is really getting drier. 5 g/m³ is about 20% RH at 25 °C.
+
+**Modes, per AMS unit** (set with `ams_drying` or from Home Assistant):
+
+- `off`: nothing is sent.
+- `keep_dry`: once absolute humidity has stayed above the set point for 10 minutes, the heater runs at a low temperature (`keep_dry_temp_c`, default 45 °C, never above what the loaded filaments allow). It stops once humidity is `hysteresis_gm3` below the set point, after at least 20 minutes, or when the printer ends the run at `keep_dry_max_hours`. It waits at least 30 minutes between runs.
+- `full`: once it has stayed humid for 30 minutes, a full cycle runs at the recipe temperature and length for the loaded filaments, at most once a day.
+
+**When it heats.** Only while the printer is idle, finished or failed, the AMS is not feeding, the printer itself lists no reason drying cannot start, the AMS is cool (35 °C or less), and every loaded spool is a Bambu RFID filament with a known recipe. A full dry also needs Bambu to list full drying of every loaded filament in that kind of AMS. The printer is read again, fresh, just before a start. A start that is not confirmed by the AMS within 3 minutes, or whose command may not have arrived, suspends the unit until a person resumes it. It is never retried. Drying started from the printer, Bambu Handy or Studio is left alone.
+
+**Desiccant.** After each run it records how dry the AMS got once cool, and how long it then stayed below the set point. If two runs in a row leave it above the set point, or it stays dry for under a third of its usual time twice in a row, it asks for the desiccant to be replaced, as a phone notification and a Home Assistant task. Once the desiccant is marked replaced, it watches for 2 hours without heating. The new desiccant is accepted when humidity falls below the set point or 20% below its peak; otherwise it asks again.
+
+**Home Assistant.** Each printer's drying state is published as a `bambu_lab_ams_drying` event: per unit, the humidity, temperature, absolute humidity, mode and limits, phase and reason, last run, desiccant state, plus `tasks` for the to-do list. `bambu_lab_ams_drying_command` events (`configure`, `resume`, `desiccant_replaced`, `verify_task`) change it.
+
+**Ticked tasks are checked.** A ticked print queue task comes back as a `bambu_lab_print_queue_command` with action `verify_task`. A filament step is checked against what is loaded. A step only the person can know, such as clearing the bed, is taken on their word. Ticked maintenance is marked done. Ticking the last setup step confirms the print exactly as the Ready button does, bound to the queue view it was ticked on. The result is published as `bambu_lab_print_queue_task_check`. A ticked desiccant task starts the 2-hour check, and a ticked "check drying" task resumes a suspended unit.
+
 ## AMS (Automatic Material System) Setup
 
 The Bambu AMS is a multi-spool feeder that lets you assign different filaments to different parts of a multi-color or multi-material print. This section explains how AMS slot mapping works with this MCP server.

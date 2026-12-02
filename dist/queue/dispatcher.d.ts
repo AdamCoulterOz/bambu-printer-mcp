@@ -36,6 +36,8 @@ export interface QueuePorts {
     notify?(notification: QueueNotification): Promise<unknown>;
     /** Resolves false when the snapshot is known not to have been delivered. */
     publish?(snapshot: Record<string, unknown>): Promise<unknown>;
+    /** Tells Home Assistant what checking a ticked task found. */
+    report?(check: TaskCheck): Promise<unknown>;
     now?(): number;
 }
 /**
@@ -56,6 +58,21 @@ export declare function queueRevision(serial: string, queue: PrinterQueue, maint
 export declare class StaleCommandError extends QueueError {
     readonly kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown";
     constructor(kind: "missing" | "backend_snapshot_stale" | "dashboard_stale" | "unknown", message: string);
+}
+/**
+ * What checking a ticked task found:
+ * - done: the printer shows it is done.
+ * - not_done: the printer shows it is not; `detail` says what is still missing.
+ * - person: only the person can know (clearing the bed, fitting a plate); their tick is taken as done.
+ * - gone: the queue no longer asks for it.
+ */
+export interface TaskCheck {
+    serial: string;
+    uid: string | null;
+    kind: string;
+    text: string;
+    outcome: "done" | "not_done" | "person" | "gone";
+    detail: string | null;
 }
 export type ConfirmResult = {
     started: true;
@@ -128,6 +145,20 @@ export declare class QueueDispatcher {
     control(serialOrName: string | undefined, action: string, view?: {
         revision: unknown;
     }): Promise<Record<string, unknown>>;
+    /**
+     * The person ticked a task in Home Assistant. Checks it against the printer where the printer can tell:
+     * a filament step is checked against what is loaded now. A step only the person can know is taken as
+     * done on their word, and a ticked maintenance task is marked done. When every setup step is ticked
+     * (`allTicked`), this is the person saying the printer is ready: it confirms exactly as the Ready button
+     * does, with all of its checks, bound to the queue view the ticks were made on.
+     */
+    verifyTask(serialOrName: string, task: {
+        kind: string;
+        text: string;
+        uid?: string | null;
+        revision?: unknown;
+        allTicked?: boolean;
+    }): Promise<TaskCheck>;
     /** A phone button or Home Assistant command; failures go back to the phone, since nobody else is watching. */
     command(command: QueueCommand): Promise<void>;
     /** What tools and Home Assistant show for one printer. */
