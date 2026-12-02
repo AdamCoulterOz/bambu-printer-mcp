@@ -67,8 +67,13 @@ export declare class DryingController {
     tick(): Promise<void>;
     private tickPrinter;
     private tickUnit;
-    /** The start is only sent if a fresh report still shows the same conditions; otherwise it is undone. */
+    /**
+     * The start is only sent if a fresh report still shows the same conditions, and the planned run is still safe
+     * for the spools the fresh report shows (it may list different ones); otherwise it is undone.
+     */
     private freshStillHumid;
+    /** The queued run, checked against the plan for what the fresh report shows is loaded now. */
+    private planStillFits;
     private finishRun;
     private ended;
     private suspend;

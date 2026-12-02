@@ -634,6 +634,23 @@ test("a ticked task is checked against the printer, and ticking every step confi
   assert.equal(store.read().maintenance[printer.serial][0].prints_since, 0);
 });
 
+test("a printer check step stays ticked, and ticking every step tries the print again", async t => {
+  const { dispatcher, world, head } = await harness(t, [job("a")]);
+  await dispatcher.tick();
+  world.state = "OFFLINE";
+  await dispatcher.confirm("A1", { view: { revision: world.published.at(-1).revision } }).catch(() => {});
+  const check = head().steps.find(step => step.kind === "printer_check");
+  assert.ok(check, "an unreachable printer adds a printer check step");
+  world.state = "IDLE";
+  const single = await dispatcher.verifyTask("A1", { kind: "setup", text: check.text });
+  assert.equal(single.outcome, "person");
+  assert.equal(world.prints.length, 0);
+  await dispatcher.tick();
+  const all = await dispatcher.verifyTask("A1", { kind: "setup", text: check.text, revision: world.published.at(-1).revision, allTicked: true });
+  assert.equal(all.outcome, "person");
+  assert.equal(world.prints.length, 1, "the printer is back, so ticking every step starts the print");
+});
+
 test("ticking every step on a view that has moved on starts nothing", async t => {
   const { dispatcher, world, head } = await harness(t, [job("a")]);
   await dispatcher.tick();

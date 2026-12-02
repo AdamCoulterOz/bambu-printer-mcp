@@ -26,7 +26,7 @@ function harness(t, options = {}) {
   const store = new DryingStore(tempDir(t));
   const controller = new DryingController(store, {
     printers: () => [printer],
-    read: async () => { if (world.offline) throw new Error("offline"); return readPrinter(world.raw); },
+    read: async (_printer, fresh) => { if (world.offline) throw new Error("offline"); return readPrinter(fresh && world.freshRaw ? world.freshRaw : world.raw); },
     send: async (_printer, command) => { if (world.sendFails) throw new Error("broker said no"); world.sent.push(command); },
     publish: async snapshot => { world.published.push(snapshot); },
     notify: async note => { world.notes.push(note); },
@@ -202,4 +202,37 @@ test("the signed wire accepts drying commands only within the AMS limits", () =>
   assert.throws(() => encode(startCommand(0, 80, 8)), /Invalid AMS drying/, "the AMS 2 Pro tops out at 65 °C");
   assert.throws(() => encode(startCommand(0, 40, 2)), /Invalid AMS drying/);
   assert.throws(() => encode({ ...startCommand(0, 45, 2), extra: 1 }), /Unsupported signed command field/);
+});
+
+test("a start is checked against the spools a fresh report shows, not only the earlier report", async t => {
+  const abs = slot => pla(slot, { tray_info_idx: "GFB00", tray_type: "ABS", tray_sub_brands: "ABS" });
+  const { world, controller, unit } = harness(t, { raw: raw({ trays: [abs(0), abs(1), abs(2), abs(3)] }) });
+  await controller.configure("X2D", 0, { mode: "keep_dry", setpoint_gm3: 5, keep_dry_temp_c: 65 });
+  await controller.tick();
+  world.now += 11 * MIN;
+  // The fresh report shows PLA, which keep-dry may heat to 45 °C at most.
+  world.freshRaw = raw();
+  await controller.tick();
+  assert.deepEqual(world.sent, [], "65 °C planned for ABS is never sent for PLA");
+  assert.equal(unit().runtime.phase, "idle");
+  assert.match(unit().runtime.reason, /Conditions changed/);
+  // With both reports agreeing, it plans for PLA and starts at 45 °C.
+  world.raw = raw();
+  await controller.tick();
+  world.now += 11 * MIN;
+  await controller.tick();
+  assert.deepEqual(world.sent, [startCommand(0, 45, 2)]);
+});
+
+test("new desiccant is only judged on time when nothing is heating and the AMS is cool", async t => {
+  const { world, controller, unit } = harness(t, { raw: raw({ humidity: 40, dryTime: 120, temp: 50 }) });
+  await controller.desiccantReplaced("X2D", 0);
+  for (let i = 0; i < 26; i++) { world.now += 5 * MIN; await controller.tick(); }
+  assert.equal(unit().runtime.desiccant.state, "verifying", "two hours of someone else's heating prove nothing about the desiccant");
+  world.raw = raw({ humidity: 40, temp: 25 });
+  await controller.tick();
+  world.now += 2 * 60 * MIN + MIN;
+  world.raw = raw({ humidity: 18, temp: 25 });
+  await controller.tick();
+  assert.equal(unit().runtime.desiccant.state, "ok");
 });

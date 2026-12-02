@@ -451,7 +451,9 @@ export class QueueDispatcher {
         }
         return check("done");
       }
-      return check(PERSON_ONLY.has(step.kind) ? "person" : "not_done", PERSON_ONLY.has(step.kind) ? null : "This step is checked when the print is confirmed.");
+      // A step the printer can only answer by trying (a printer check) is left ticked: once every step is ticked,
+      // the confirmation below runs all of the Ready button's checks again and says what still stands in the way.
+      return check("person", PERSON_ONLY.has(step.kind) ? null : "Checked again when every step is ticked.");
     }).then(async result => {
       if (task.allTicked && task.kind === "setup" && (result.outcome === "done" || result.outcome === "person")) {
         try {

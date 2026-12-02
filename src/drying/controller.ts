@@ -156,6 +156,11 @@ export class DryingController {
 
       // Checking new desiccant runs in every mode: it only watches.
       if (desiccant.state === "verifying" && desiccant.verify_started_at !== null) {
+        // Heat dries the AMS by itself, so the 2 hours only count while nothing is heating and the AMS is cool.
+        // Any heating, or a warm AMS, starts the window again.
+        if (ams.remaining_minutes > 0 || runtime.phase === "heating" || runtime.phase === "manual" || ams.temperature > COOL_C) {
+          desiccant.verify_started_at = now; desiccant.verify_peak = null;
+        }
         if (now - desiccant.verify_started_at <= VERIFY_PEAK_WINDOW) desiccant.verify_peak = Math.max(desiccant.verify_peak ?? ah, ah);
         if (now - desiccant.verify_started_at >= VERIFY_FOR) {
           const peak = desiccant.verify_peak ?? ah;
@@ -267,7 +272,7 @@ export class DryingController {
 
     for (const send of sends) {
       const isStart = send.command.mode === 1;
-      if (isStart && !(await this.freshStillHumid(printer, ams.ams_id))) continue;
+      if (isStart && !(await this.freshStillHumid(printer, ams.ams_id, send.command))) continue;
       try { await this.ports.send(printer, send.command); await send.after(true); }
       catch (error) {
         const message = error instanceof Error ? error.message : "no answer";
@@ -281,15 +286,18 @@ export class DryingController {
     for (const note of notes) await this.ports.notify?.(note);
   }
 
-  /** The start is only sent if a fresh report still shows the same conditions; otherwise it is undone. */
-  private async freshStillHumid(printer: DryingPrinter, amsId: number): Promise<boolean> {
+  /**
+   * The start is only sent if a fresh report still shows the same conditions, and the planned run is still safe
+   * for the spools the fresh report shows (it may list different ones); otherwise it is undone.
+   */
+  private async freshStillHumid(printer: DryingPrinter, amsId: number, command: Record<string, unknown>): Promise<boolean> {
     let fresh: PrinterReading | undefined;
     try { fresh = await this.ports.read(printer, true); } catch { fresh = undefined; }
     const unit = fresh?.units.find(entry => entry.ams_id === amsId);
     const state = this.store.read().units[`${printer.serial}/${amsId}`];
     const ok = !!fresh && !!unit && !!state && fresh.state !== null && FREE_STATES.has(fresh.state) && fresh.ams_status === 0 && fresh.tray_now === 255
       && unit.remaining_minutes === 0 && Array.isArray(unit.refusal_reasons) && unit.refusal_reasons.length === 0 && unit.temperature <= COOL_C
-      && dryingPlan(unit).ready && absoluteHumidity(unit.temperature, unit.humidity) > state.config.setpoint_gm3;
+      && absoluteHumidity(unit.temperature, unit.humidity) > state.config.setpoint_gm3 && this.planStillFits(unit, state.runtime.run, command);
     if (!ok) {
       await this.store.update(draft => {
         const runtime = this.store.unit(draft, printer.serial, amsId).runtime;
@@ -300,6 +308,14 @@ export class DryingController {
       });
     }
     return ok;
+  }
+
+  /** The queued run, checked against the plan for what the fresh report shows is loaded now. */
+  private planStillFits(unit: AmsReading, run: AmsUnitState["runtime"]["run"], command: Record<string, unknown>): boolean {
+    const plan = dryingPlan(unit);
+    if (!plan.ready || !run || command.temp !== run.temp || command.duration !== run.hours) return false;
+    if (run.kind === "full") return !("refused" in plan.full) && plan.full.temp === run.temp && plan.full.hours === run.hours;
+    return run.temp <= plan.keep_dry_max_temp;
   }
 
   private finishRun(runtime: AmsUnitState["runtime"], now: number, _ah: number, reason: string): void {
