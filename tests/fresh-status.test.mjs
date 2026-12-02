@@ -167,6 +167,7 @@ test('compact status defaults are bounded, source-aware and exclude private tele
   owner.runtimeConfig.enableJsonResponse=false;
   const textOnly=await client.callTool({name:'get_printer_status',arguments:{detail:'compact'}});
   assert.equal(textOnly.structuredContent,undefined);assert.equal(JSON.parse(textOnly.content[0].text).progress.percent,48);
+  assert.doesNotMatch(textOnly.content[0].text,/\n/);
 });
 
 test('compact view never invents fresh evidence, temperatures or empty errors from sparse reports', async () => {
@@ -180,4 +181,6 @@ test('compact view never invents fresh evidence, temperatures or empty errors fr
   const dual=compactPrinterStatus({connected:true,status:'RUNNING',model:'X2D',raw:{device:{extruder:{state:0,info:[{id:0,temp:220*65536+200},{id:1,temp:210*65536+190}]}}}},false);
   assert.deepEqual(dual.temperatures.nozzles,[{index:0,position:'right',actual:200,target:220},{index:1,position:'left',actual:190,target:210}]);
   assert.equal(compactPrinterStatus({connected:false,status:'error'},false).state,'ERROR');
+  const emptyExternal=compactPrinterStatus({connected:true,status:'IDLE',raw:{vir_slot:[{id:'254',tray_type:'',remain:0},{id:'255',tray_type:'PLA',tray_color:'000000FF',remain:0}]}},false);
+  assert.deepEqual(emptyExternal.slots.map(s=>s.tray_id),[255]);assert.equal(emptyExternal.slots_truncated,false);
 });

@@ -5422,9 +5422,9 @@ export class BambuPrinterMCPServer {
                 const textResult = name === "camera_frame" && result && typeof result === "object"
                     ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== "base64")) : result;
                 const text = typeof textResult === "string" ? textResult : JSON.stringify(textResult, null, 2);
-                // Compact status uses one JSON text block for both structured-aware and text-only clients.
+                // Compact status uses one unindented JSON text block for both structured-aware and text-only clients.
                 if (name === "get_printer_status" && args?.detail !== "full")
-                    return { content: [{ type: "text", text }] };
+                    return { content: [{ type: "text", text: JSON.stringify(result) }] };
                 // A declared outputSchema obliges structuredContent whatever MCP_HTTP_JSON_RESPONSE says.
                 if ((this.runtimeConfig.enableJsonResponse || OUTPUT_SCHEMA_TOOLS.has(name)) && typeof result === "object") {
                     return {

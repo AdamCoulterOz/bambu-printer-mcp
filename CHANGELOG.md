@@ -6,6 +6,8 @@
 
 - A print queue task ticked in Home Assistant is now checked: a filament step against what is loaded, maintenance is marked done, and ticking the last setup step confirms the print like the Ready button. Results go back as `bambu_lab_print_queue_task_check`.
 
+- Compact `get_printer_status` output is now shorter: it is sent as one-line JSON instead of indented JSON, and empty external spool holders (no material reported) are left out of `slots`. On an X2D this roughly halves the text an agent reads per status check. `detail: "full"` is unchanged.
+
 - Signed controls now work with a printer whose certificate is issued directly by Bambu's older root (an A1, issued by `BBL CA`). That root carries no key usage extension, which strict verification refused. When the certificate lacking it is one of the configured device trust certificates, not one the printer sent, the chain is verified again without strict mode; signature, path, date, critical-extension and serial checks still apply. A failed printer certificate check now also says OpenSSL's reason and the issuer.
 
 - Each queue snapshot published to Home Assistant now lists every queued job in order (`job_list`), so Home Assistant can show all printers' queues as one list.

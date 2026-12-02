@@ -35,6 +35,8 @@ export function compactPrinterStatus(status: any, fresh: boolean) {
   const units = Array.isArray(raw.ams?.ams) ? raw.ams.ams : [];
   let slotCount = 0;
   const add = (tray: any, source: 'ams' | 'external', amsId: unknown) => {
+    // An external holder with no reported material is empty; listing it only adds noise.
+    if (source === 'external' && safeText(tray?.tray_type, /^[A-Za-z0-9 _+.-]{1,40}$/) === null) return;
     slotCount++;
     if (slots.length >= 128) return;
     slots.push({ source, ams_id: source === 'ams' ? integer(amsId, 255) : null, tray_id: integer(tray?.id, 255),
