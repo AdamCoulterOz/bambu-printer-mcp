@@ -7,6 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { QueueDispatcher } from "./queue/dispatcher.js";
 import { bedTypeArgument } from "./queue/equipment.js";
 import { HomeAssistantLink, TASK_CHECK_EVENT, homeAssistantConfig } from "./queue/home-assistant.js";
+import { QueueShare } from "./queue/share.js";
 import { rgb as queueRgb } from "./queue/setup.js";
 import { QueueError, QueueStore, newId as newQueueId } from "./queue/store.js";
 import { QueueTools, isQueueTool, libraryReels, queueTools } from "./queue/tools.js";
@@ -1505,6 +1506,15 @@ export class BambuPrinterMCPServer {
             });
             link?.on(DRYING_COMMAND_EVENT, data => { void this.drying?.command(data); });
         }
+        let share;
+        try {
+            share = QueueShare.fromEnv(process.env);
+        }
+        catch (error) {
+            console.error(`[Print queue] Shared queue folder is not set up: ${error instanceof Error ? error.message : "configuration error"}`);
+        }
+        // Home Assistant's event and the shared folder each get every snapshot; only the event counts as delivered.
+        const publish = link || share ? async (snapshot) => { share?.write(snapshot); return link ? link.publish(snapshot) : true; } : undefined;
         if (dir) {
             this.queue = new QueueDispatcher(new QueueStore(path.resolve(dir)), {
                 printers: () => this.queuePrinters(),
@@ -1512,7 +1522,8 @@ export class BambuPrinterMCPServer {
                 trays: printer => this.queueTrays(printer),
                 library: async () => libraryReels(await this.queueLibrary()),
                 print: (printer, job, slots, signal) => this.queuePrint(printer, job, slots, signal),
-                ...(link ? { notify: notification => link.notify(notification), publish: snapshot => link.publish(snapshot),
+                ...(publish ? { publish } : {}),
+                ...(link ? { notify: notification => link.notify(notification),
                     report: check => link.fire(TASK_CHECK_EVENT, { ...check }, "Print queue") } : {}),
             });
         }
