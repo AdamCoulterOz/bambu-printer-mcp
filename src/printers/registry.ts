@@ -134,10 +134,24 @@ function findPrinter(registry: ConfiguredPrinter[], wanted: string): ConfiguredP
  * Values the caller passed explicitly are kept; a conflicting serial or model
  * is refused rather than silently mixing two printers.
  */
+export interface ServerRoute {
+  /** The server-wide connection mode and type (counterpart_print_route / BAMBU_DEFAULT_CONNECTION_*), if set. */
+  mode?: string;
+  type?: string;
+  /** Signed controls write through the cloud, so they need no LAN address. */
+  signedCloud?: boolean;
+}
+
+/** Whether a route reaches the printer without its LAN address. */
+function cloudRoute(mode: string, type: string, signedCloud?: boolean): boolean {
+  return (mode === "bambu_network" && type === "cloud") || mode === "signed_cloud" || (Boolean(signedCloud) && mode === "signed_mqtt");
+}
+
 export function applyPrinterSelection(
   args: Record<string, unknown> | undefined,
   registry: ConfiguredPrinter[],
   accepted?: ReadonlySet<string>,
+  server: ServerRoute = {},
 ): Record<string, unknown> | undefined {
   if (!args) {
     // A call with no arguments still reaches the account's default printer.
@@ -182,19 +196,25 @@ export function applyPrinterSelection(
     if (value === undefined || text(rest[key]) || (accepted && !accepted.has(key))) return;
     out[key] = value;
   };
-  if (!printer.host && !text(rest.host) && (!accepted || accepted.has("host"))) {
-    throw new PrinterSelectionError(`Printer ${printer.name}'s network address is not known yet: it has not reported one to the Bambu account. Check it is on and online.`);
-  }
   fill("bambu_serial", printer.serial);
   fill("host", printer.host);
   fill("bambu_token", printer.token);
   if (printer.model) fill("bambu_model", printer.model);
-  if (!printer.isDefault || printer.source === "account") {
-    // The server-wide default route was chosen for the default printer. Another
-    // printer uses its own configured route, else the per-model default.
+  if (!printer.isDefault || printer.source === "account") fill("dev_id", printer.serial);
+  // The server-wide route (counterpart_print_route) belongs to the default printer.
+  // Another printer uses its own configured route, else the per-model default, as
+  // does an account default when no server-wide route is set.
+  const ownRoute = !printer.isDefault || (printer.source === "account" && !server.mode);
+  if (ownRoute) {
     fill("connection_mode", printer.connectionMode ?? (printer.model === "x2d" ? "bambu_native" : "lan_mqtt_ftps"));
     fill("connection_type", printer.connectionType);
-    fill("dev_id", printer.serial);
+  }
+  if (!printer.host && !text(rest.host) && (!accepted || accepted.has("host"))) {
+    const mode = text(out.connection_mode).toLowerCase() || (printer.isDefault ? text(server.mode) : "");
+    const type = text(out.connection_type).toLowerCase() || (ownRoute ? "" : text(server.type)) || "cloud";
+    if (!cloudRoute(mode, type, server.signedCloud)) {
+      throw new PrinterSelectionError(`Printer ${printer.name}'s network address is not known yet: it has not reported one to the Bambu account. Check it is on and online, or use a cloud route.`);
+    }
   }
   return out;
 }

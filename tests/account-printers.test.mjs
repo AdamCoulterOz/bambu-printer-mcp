@@ -133,3 +133,25 @@ test("BAMBU_ACCOUNT_PRINTERS=false turns account printers off", () => {
   assert.equal(accountPrintersEnabled({}), true);
   assert.equal(accountPrintersEnabled({ BAMBU_ACCOUNT_PRINTERS: "false" }), false);
 });
+
+test("the account default follows the server-wide route once one is chosen", () => {
+  const registry = loadPrinterRegistry({}, NO_DEFAULT, MODELS);
+  mergeAccountPrinters(registry, [X2D, A1], new Map([["20PTEST", "10.0.0.2"]]), MODELS);
+  const routed = applyPrinterSelection({}, registry, undefined, { mode: "bambu_network", type: "cloud" });
+  assert.equal(routed.connection_mode, undefined, "the server route applies, not the per-model one");
+  assert.equal(routed.dev_id, "20PTEST");
+  // Another printer keeps its own route whatever the server-wide one is.
+  assert.equal(applyPrinterSelection({ printer: "A1", host: "10.0.0.9" }, registry, undefined, { mode: "bambu_network" }).connection_mode, "lan_mqtt_ftps");
+});
+
+test("a printer with no known address can still be reached over a cloud route", () => {
+  const registry = loadPrinterRegistry({}, NO_DEFAULT, MODELS);
+  mergeAccountPrinters(registry, [X2D, A1], new Map(), MODELS);
+  assert.throws(() => applyPrinterSelection({ printer: "A1" }, registry), PrinterSelectionError);
+  const cloud = applyPrinterSelection({ printer: "A1", connection_mode: "bambu_network", connection_type: "cloud" }, registry);
+  assert.equal(cloud.bambu_serial, "039TEST");
+  assert.ok(!cloud.host);
+  // The default printer on a server-wide cloud route.
+  assert.equal(applyPrinterSelection({}, registry, undefined, { mode: "bambu_network", type: "cloud" }).bambu_serial, "20PTEST");
+  assert.throws(() => applyPrinterSelection({}, registry, undefined, { mode: "bambu_network", type: "lan" }), PrinterSelectionError);
+});

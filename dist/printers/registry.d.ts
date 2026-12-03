@@ -36,7 +36,14 @@ export declare class PrinterSelectionError extends Error {
  * Values the caller passed explicitly are kept; a conflicting serial or model
  * is refused rather than silently mixing two printers.
  */
-export declare function applyPrinterSelection(args: Record<string, unknown> | undefined, registry: ConfiguredPrinter[], accepted?: ReadonlySet<string>): Record<string, unknown> | undefined;
+export interface ServerRoute {
+    /** The server-wide connection mode and type (counterpart_print_route / BAMBU_DEFAULT_CONNECTION_*), if set. */
+    mode?: string;
+    type?: string;
+    /** Signed controls write through the cloud, so they need no LAN address. */
+    signedCloud?: boolean;
+}
+export declare function applyPrinterSelection(args: Record<string, unknown> | undefined, registry: ConfiguredPrinter[], accepted?: ReadonlySet<string>, server?: ServerRoute): Record<string, unknown> | undefined;
 /** Public listing: never includes access codes. */
 export declare function describePrinters(registry: ConfiguredPrinter[]): {
     connection_mode?: string | undefined;

@@ -2984,7 +2984,7 @@ export class BambuPrinterMCPServer {
 
       const [, host, resource] = match;
       const bambuSerial = DEFAULT_BAMBU_SERIAL;
-      const bambuToken = DEFAULT_BAMBU_TOKEN;
+      const bambuToken = DEFAULT_BAMBU_TOKEN || PRINTER_REGISTRY.find(p => p.isDefault)?.token || "";
       let content;
 
       if (resource === "status") {
@@ -4323,7 +4323,10 @@ export class BambuPrinterMCPServer {
       let args: typeof requestedArgs;
       try {
         if (PRINTER_REGISTRY_ERROR && requestedArgs?.printer !== undefined) throw new PrinterSelectionError(PRINTER_REGISTRY_ERROR);
-        args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, declared);
+        args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, declared, {
+          mode: DEFAULT_BAMBU_CONNECTION_MODE, type: DEFAULT_BAMBU_CONNECTION_TYPE,
+          signedCloud: signedControlsRequested(process.env) && process.env.BAMBU_SIGNED_WRITE_TRANSPORT?.trim() === "cloud",
+        });
       } catch (error) {
         if (!(error instanceof PrinterSelectionError)) throw error;
         return { isError: true, content: [{ type: "text" as const, text: error.message }] };
@@ -4394,7 +4397,9 @@ export class BambuPrinterMCPServer {
       }
       const host = String(args?.host || DEFAULT_HOST);
       const bambuSerial = String(args?.bambu_serial || DEFAULT_BAMBU_SERIAL);
-      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN);
+      // An access code the account filled in for a configured printer counts too.
+      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN ||
+        PRINTER_REGISTRY.find(p => p.serial === bambuSerial.trim().toUpperCase())?.token || "");
       const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
         (DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
       // Resolved lazily: the Linux availability check reads files, and most
