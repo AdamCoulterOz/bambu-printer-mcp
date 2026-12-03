@@ -18,6 +18,7 @@ import { physicalProblems } from "./counterpart/visual-evidence.js";
 import { flightKey } from "./counterpart/flight-record.js";
 import { FLIGHT_RECORD_PROPERTIES, FLIGHT_RECORD_DESCRIPTION, FLIGHT_RECORD_OUTPUT_SCHEMA, flightReadOptions, flightRecordResult, FLIGHT_ASSESS_PROPERTIES, FLIGHT_ASSESS_REQUIRED, FLIGHT_ASSESS_DESCRIPTION, PRINT_EVIDENCE_GUIDANCE, visualSubmission } from "./counterpart/flight-tools.js";
 import { CAMERA_STREAM_TOOLS } from "./printers/camera-tools.js";
+import { AccountPrinterSync, accountPrintersEnabled } from "./printers/account-printers.js";
 import { applyPrinterSelection, describePrinters, loadPrinterRegistry, PrinterSelectionError, withPrinterChoice } from "./printers/registry.js";
 import { withAnnotations } from "./tool-annotations.js";
 import { resolveSignedControlConfiguration, signedControlConfiguration, SignedTransport, sendSignedControl, sendTypedLight, signedControlsRequested, accountManager } from "./signing-transport.js";
@@ -261,6 +262,49 @@ const PRINTER_REGISTRY = (() => {
         return loadPrinterRegistry({}, defaults, VALID_BAMBU_MODELS);
     }
 })();
+/**
+ * Every printer on the signed-in Bambu account joins the registry (account-printers.ts),
+ * so a printer added to the account needs no setting here. BAMBU_ACCOUNT_PRINTERS=false
+ * turns this off. Refreshed in the background and before printer tool calls.
+ */
+const ACCOUNT_PRINTERS = accountPrintersEnabled(process.env)
+    ? new AccountPrinterSync(PRINTER_REGISTRY, accountManager, VALID_BAMBU_MODELS, { defaultName: process.env.BAMBU_PRINTER_NAME })
+    : undefined;
+async function syncAccountPrinters(force = false) {
+    if (!ACCOUNT_PRINTERS)
+        return;
+    try {
+        // An expired access token that can be renewed is renewed by the printer list read itself.
+        const status = await accountManager.status();
+        if (status.state !== "ready" && !(status.state === "expired" && status.refreshState === "available"))
+            return;
+    }
+    catch {
+        return;
+    }
+    await ACCOUNT_PRINTERS.refresh(force);
+}
+/**
+ * A printer call never waits for the account, so stop, pause and heater-off stay
+ * immediate. Only a call naming a printer the server doesn't know yet waits for a
+ * fresh account list, since there is no route to use without it.
+ */
+async function syncAccountPrintersForCall(name, wanted) {
+    if (!ACCOUNT_PRINTERS)
+        return;
+    const key = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
+    if (key && !PRINTER_REGISTRY.some(p => p.name.toLowerCase() === key || p.serial.toLowerCase() === key))
+        return syncAccountPrinters(true);
+    // With no printer set up by environment there is no route until the first list arrives.
+    const onlyAccount = !PRINTER_REGISTRY.some(p => p.source !== "account");
+    if (name === "list_configured_printers" || (onlyAccount && !ACCOUNT_PRINTERS.synced))
+        return syncAccountPrinters();
+    void syncAccountPrinters();
+}
+if (ACCOUNT_PRINTERS) {
+    void syncAccountPrinters();
+    setInterval(() => void syncAccountPrinters(), 10 * 60000).unref();
+}
 /** The Send dialog options a caller set explicitly; the rest resolve as Bambu Studio does (studio-print-options.ts). */
 function callerPrintOptions(args) {
     const flag = (value) => value === undefined ? undefined : Boolean(value);
@@ -2445,7 +2489,7 @@ export class BambuPrinterMCPServer {
             }
             const [, host, resource] = match;
             const bambuSerial = DEFAULT_BAMBU_SERIAL;
-            const bambuToken = DEFAULT_BAMBU_TOKEN;
+            const bambuToken = DEFAULT_BAMBU_TOKEN || PRINTER_REGISTRY.find(p => p.isDefault)?.token || "";
             let content;
             if (resource === "status") {
                 content = await this.bambu.getStatus(host || DEFAULT_HOST, bambuSerial, bambuToken);
@@ -3754,6 +3798,11 @@ export class BambuPrinterMCPServer {
         server.setRequestHandler(CallToolRequestSchema, (request, extra) => withRequestOwner(server, extra, () => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
             extra.signal.throwIfAborted();
             const { name, arguments: requestedArgs } = request.params;
+            const declared = await declaredArguments(name);
+            if (name === "list_configured_printers" || isQueueTool(name) || isDryingTool(name)
+                || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
+                await syncAccountPrintersForCall(name, requestedArgs?.printer);
+            }
             // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
             if (isDryingTool(name)) {
                 try {
@@ -3779,7 +3828,10 @@ export class BambuPrinterMCPServer {
             try {
                 if (PRINTER_REGISTRY_ERROR && requestedArgs?.printer !== undefined)
                     throw new PrinterSelectionError(PRINTER_REGISTRY_ERROR);
-                args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, await declaredArguments(name));
+                args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, declared, {
+                    mode: DEFAULT_BAMBU_CONNECTION_MODE, type: DEFAULT_BAMBU_CONNECTION_TYPE,
+                    signedCloud: signedControlsRequested(process.env) && process.env.BAMBU_SIGNED_WRITE_TRANSPORT?.trim() === "cloud",
+                });
             }
             catch (error) {
                 if (!(error instanceof PrinterSelectionError))
@@ -3851,7 +3903,9 @@ export class BambuPrinterMCPServer {
             }
             const host = String(args?.host || DEFAULT_HOST);
             const bambuSerial = String(args?.bambu_serial || DEFAULT_BAMBU_SERIAL);
-            const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN);
+            // An access code the account filled in for a configured printer counts too.
+            const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN ||
+                PRINTER_REGISTRY.find(p => p.serial === bambuSerial.trim().toUpperCase())?.token || "");
             const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
                 (DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
             // Resolved lazily: the Linux availability check reads files, and most
@@ -4033,7 +4087,8 @@ export class BambuPrinterMCPServer {
                     case "list_configured_printers":
                         if (args && Object.keys(args).length)
                             throw new Error("list_configured_printers does not accept arguments.");
-                        result = { printers: describePrinters(PRINTER_REGISTRY), ...(PRINTER_REGISTRY_ERROR ? { error: PRINTER_REGISTRY_ERROR } : {}) };
+                        result = { printers: describePrinters(PRINTER_REGISTRY), ...(PRINTER_REGISTRY_ERROR ? { error: PRINTER_REGISTRY_ERROR } : {}),
+                            ...(ACCOUNT_PRINTERS?.lastError ? { account_error: ACCOUNT_PRINTERS.lastError } : {}) };
                         break;
                     case "account_list_filament_inventory":
                         if (args && Object.keys(args).length)

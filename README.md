@@ -643,7 +643,9 @@ The server also accepts the alias variables `BAMBU_PRINTER_HOST`, `BAMBU_PRINTER
 
 #### More than one printer
 
-One server can control several printers. The printer set by the variables above stays the default (name it with `BAMBU_PRINTER_NAME`; otherwise its model is its name). List the others as JSON in `BAMBU_PRINTERS`, or in a file named by `BAMBU_PRINTERS_FILE`:
+When the server is signed in to a Bambu account (`account_login`), every printer on that account is added on its own: no per-printer setting is needed. The account gives each printer's name, serial, model and current LAN access code, and the printer's own report over Bambu's cloud gives its LAN address. The list is refreshed every 10 minutes and whenever a call names a printer the server doesn't know yet, so a printer added to the account shows up by itself, and one removed from it goes away. A printer that hasn't reported an address yet (for example, it is off) is listed, and a call that needs its address says so. With no printer set by the variables above, the account printer named by `BAMBU_PRINTER_NAME` (else the first) is the default. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.
+
+Printers you set up yourself, as below, keep your values; the account only fills in a missing access code or address. One server can control several printers. The printer set by the variables above stays the default (name it with `BAMBU_PRINTER_NAME`; otherwise its model is its name). List the others as JSON in `BAMBU_PRINTERS`, or in a file named by `BAMBU_PRINTERS_FILE`:
 
 ```json
 [
@@ -654,7 +656,7 @@ One server can control several printers. The printer set by the variables above 
 
 Each printer needs `name`, `serial`, `host` and `model`. Give its LAN access code with `access_code_file` (a file holding only the code) or `access_code_env` (the name of an environment variable); the code itself is refused inside the list. `connection_mode` and `connection_type` are optional: an extra printer does not inherit `BAMBU_DEFAULT_CONNECTION_MODE`, and uses `lan_mqtt_ftps` (an X2D, `bambu_native`) unless you set one.
 
-Every tool that targets a printer or model then takes `printer`, the printer's name or serial, and fills in that printer's host, access code, model and route. Passing a registered serial as `bambu_serial` does the same. A `bambu_serial` or `bambu_model` that disagrees with `printer` is refused, and print safety still checks the printer's own fresh identity. `list_configured_printers` lists the printers by name, model and serial, without access codes. Server-wide settings such as signed controls and the Bambu account apply to every printer.
+Every tool that targets a printer or model then takes `printer`, the printer's name or serial, and fills in that printer's host, access code, model and route. Passing a registered serial as `bambu_serial` does the same. A `bambu_serial` or `bambu_model` that disagrees with `printer` is refused, and print safety still checks the printer's own fresh identity. `list_configured_printers` lists the printers by name, model and serial, and whether each came from the account (`source`), without access codes. Server-wide settings such as signed controls and the Bambu account apply to every printer.
 
 #### get_printer_status
 
