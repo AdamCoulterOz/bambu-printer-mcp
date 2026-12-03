@@ -133,7 +133,7 @@ export class HttpRequests {
             if (origin !== undefined && !this.options.allowedOrigins.has(origin))
                 return this.denied(res, 403, 'Forbidden origin');
             const requestPath = new URL(req.url ?? '/', 'http://localhost').pathname;
-            if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`))
+            if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`) && !(process.env.LABAPP_URL && requestPath.startsWith('/upload/')))
                 return this.denied(res, 404, 'Not found');
             if (req.method === 'OPTIONS') {
                 if (origin) {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Under Home Lab's lab-app (`LABAPP_URL` and `LABAPP_TOKEN` set), `workspace_upload_begin_https` asks lab-app for a one-use upload link to `/upload/<ticket>` instead of using `BAMBU_ARTIFACT_UPLOAD_BASE_URL`. The server then accepts that upload only on requests lab-app marks with `X-Auth-Link: upload`, and aborting an unused upload cancels its link.
+
 - The HTTP server can run behind a platform that signs callers in itself. With `MCP_HTTP_PLATFORM_AUTH=1` it needs no bearer token or Host allowlist; it admits a request only when it carries the platform's `X-Auth-User` header, limited to the users in `MCP_HTTP_PLATFORM_USERS` when that is set. A one-use HTTPS upload URL is still accepted without the header, since the URL is its own credential. Do not set it unless only the platform can reach the server.
 
 - Every printer on the signed-in Bambu account is now added to the server's printer list by itself, with its name, serial, model and current LAN access code from the account and its LAN address from its own cloud report. A printer added to or removed from the account needs no setting change. Printers set up by environment or `BAMBU_PRINTERS(_FILE)` keep their values. `list_configured_printers` shows each printer's `source` and any `account_error`. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.

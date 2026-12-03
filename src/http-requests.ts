@@ -83,7 +83,7 @@ export class HttpRequests {
       if (!this.validHost(req.headers.host)) return this.denied(res,403,'Forbidden host');
       const origin=req.headers.origin; if (origin !== undefined && !this.options.allowedOrigins.has(origin)) return this.denied(res,403,'Forbidden origin');
       const requestPath = new URL(req.url ?? '/', 'http://localhost').pathname;
-      if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`)) return this.denied(res,404,'Not found');
+      if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`) && !(process.env.LABAPP_URL && requestPath.startsWith('/upload/'))) return this.denied(res,404,'Not found');
       if (req.method==='OPTIONS') { if (origin) { res.setHeader('Access-Control-Allow-Origin',origin); res.setHeader('Vary','Origin'); } res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID'); res.writeHead(204); res.end(); return; }
       if (this.options.bearerToken) { const a=Buffer.from(req.headers.authorization ?? ''); const b=Buffer.from(`Bearer ${this.options.bearerToken}`); if (a.length!==b.length || !timingSafeEqual(a,b)) { res.setHeader('WWW-Authenticate','Bearer'); return this.denied(res,401,'Unauthorized'); } }
       // The public gateway authenticates this capability route and injects the

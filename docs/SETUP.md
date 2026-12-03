@@ -185,6 +185,7 @@ FUSION_MCP_PORT=9877
 | `MCP_HTTP_ALLOWED_ORIGINS` | | No | Comma-separated allowed browser Origin values; requests without Origin are allowed |
 | `MCP_HTTP_ALLOWED_HOSTS` | | No | Comma-separated exact HTTP Host headers, including port; configure explicitly for non-loopback deployments |
 | `MCP_HTTP_PLATFORM_AUTH` | | No | `1` when a signing-in platform fronts the server and sends `X-Auth-User`; replaces the bearer token and makes the Host allowlist optional. Only for servers that nothing but the platform can reach |
+| `LABAPP_URL`, `LABAPP_TOKEN` | | No | Set by Home Lab's lab-app. HTTPS uploads then use one-use lab-app links to `/upload/<ticket>` instead of `BAMBU_ARTIFACT_UPLOAD_BASE_URL` |
 | `MCP_HTTP_PLATFORM_USERS` | | No | Comma-separated `X-Auth-User` values admitted under platform sign-in; any signed-in user when unset |
 | `MCP_HTTP_BEARER_TOKEN_FILE` | | No | Private owner-only token file; read once at startup. Set only one token source |
 | `MCP_HTTP_BEARER_TOKEN` | | No | Alternative bearer token environment value; prefer the private file and never set both |
