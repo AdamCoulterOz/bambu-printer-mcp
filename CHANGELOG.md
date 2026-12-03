@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `BAMBU_QUEUE_SHARE_DIR` writes each printer's queue snapshot to a shared folder as `<serial>.json` (group-readable, replaced atomically), for another app such as Home Assistant to read without the event link.
+
 - The artifact store and Orca outbox can be lab-app shared folders: a root that is setgid `2770` for its share group, owned by the server or root, is accepted (others still may not write). When the outbox root is setgid, exports are checked against its own group, since each lab-app share has a separate group. Folders the server creates below the root stay `2750`.
 
 - Under Home Lab's lab-app (`LABAPP_URL` and `LABAPP_TOKEN` set), `workspace_upload_begin_https` asks lab-app for a one-use upload link to `/upload/<ticket>` instead of using `BAMBU_ARTIFACT_UPLOAD_BASE_URL`. The server then accepts that upload only on requests lab-app marks with `X-Auth-Link: upload`, and aborting an unused upload cancels its link.

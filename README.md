@@ -278,6 +278,7 @@ It is off until `BAMBU_QUEUE_DIR` names a private directory, and is meant for th
 | `BAMBU_QUEUE_HA_URL` | Home Assistant's address, such as `http://homeassistant.local:8123`. Enables notifications. |
 | `BAMBU_QUEUE_HA_TOKEN_FILE` | A private file holding a Home Assistant long-lived access token. |
 | `BAMBU_QUEUE_HA_NOTIFY` | Notify services to send to, separated by commas, such as `mobile_app_my_phone`. |
+| `BAMBU_QUEUE_SHARE_DIR` | A folder another app reads, such as a lab-app share. Each printer's queue snapshot (the same fields as the Home Assistant event) is written there as `<serial>.json`, mode `0640`, replaced in place on every change and at least every 5 minutes, with an added `updated_at`. |
 
 The server uses Home Assistant's own API: it calls the notify services, fires a `bambu_lab_print_queue` event with each printer's queue (the [ha-bambulab fork](https://github.com/AdamCoulterOz/ha-bambulab) turns it into a **Print queue** sensor and buttons on the printer's device), and listens for notification buttons and `bambu_lab_print_queue_command` events (`serial`, `action` and the `revision` of the queue snapshot being answered; a command with a missing or out-of-date `revision` is refused and the current snapshot is sent again: `confirm_ready`, `use_loaded`, `pause`, `resume`, `skip`, `retry`, `mark_started`, `mark_printed` or `maintenance_done`). An answer from Home Assistant only asks the queue to carry on; the printer checks above still decide whether a print starts. Without Home Assistant the queue still works through its tools.
 
