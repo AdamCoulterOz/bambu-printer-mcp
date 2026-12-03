@@ -119,7 +119,9 @@ export function applyPrinterSelection(args, registry, accepted, server = {}) {
     else {
         // With no printer set up by environment, the account's default printer is used.
         const fallback = registry.find(p => p.isDefault && p.source === "account");
-        if (fallback && !text(args.host))
+        // A caller naming another model (a file-only call such as slicing) is not asking for this printer.
+        const model = text(args.bambu_model).toLowerCase();
+        if (fallback && !text(args.host) && (!model || !fallback.model || model === fallback.model))
             printer = fallback;
     }
     if (!printer) {

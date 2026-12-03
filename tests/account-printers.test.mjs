@@ -155,3 +155,10 @@ test("a printer with no known address can still be reached over a cloud route", 
   assert.equal(applyPrinterSelection({}, registry, undefined, { mode: "bambu_network", type: "cloud" }).bambu_serial, "20PTEST");
   assert.throws(() => applyPrinterSelection({}, registry, undefined, { mode: "bambu_network", type: "lan" }), PrinterSelectionError);
 });
+
+test("a call naming another model is not sent to the account default", () => {
+  const registry = loadPrinterRegistry({}, NO_DEFAULT, MODELS);
+  mergeAccountPrinters(registry, [X2D], new Map([["20PTEST", "10.0.0.2"]]), MODELS);
+  assert.deepEqual(applyPrinterSelection({ file_path: "/x.3mf", bambu_model: "a1" }, registry), { file_path: "/x.3mf", bambu_model: "a1" });
+  assert.equal(applyPrinterSelection({ bambu_model: "x2d" }, registry).bambu_serial, "20PTEST");
+});
