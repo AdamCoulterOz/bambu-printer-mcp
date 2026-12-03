@@ -400,3 +400,25 @@ test('under lab-app an upload uses a platform link and only accepts requests mad
     await call('workspace_upload_abort',{workspace_id,upload_id:second.upload_id}); assert.deepEqual(revoked,['/links/link-2']);
   } finally { for(const key of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN'])delete process.env[key]; labApp.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('on lab-app shares the store and outbox roots are setgid 2770 folders with their own groups', async () => {
+  const { mkdir, writeFile, chown, stat } = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'artifact-shared-'));
+  const store=path.join(root,'store'), outbox=path.join(root,'outbox'); await mkdir(store); await mkdir(outbox);
+  // Each lab-app share has its own group; as root the test can show that.
+  const outboxGid = process.getuid() === 0 ? 4242 : process.getgid();
+  await chown(outbox, process.getuid(), outboxGid); await chmod(store,0o2770); await chmod(outbox,0o2770);
+  Object.assign(process.env,{BAMBU_ARTIFACT_DIR:store,BAMBU_ARTIFACT_OUTBOX_DIR:outbox});
+  try {
+    const workspace_id=(await call('workspace_create',{})).workspace_id;
+    assert.equal((await stat(path.join(store,'published'))).mode & 0o7777, 0o2750);
+    const export_id=Buffer.alloc(32,5).toString('base64url'); const bytes=Buffer.from('shared export');
+    const sha256=createHash('sha256').update(bytes).digest('hex'); const receipt={version:1,workspace_id,export_id,filename:'part.3mf',sha256,size_bytes:bytes.length};
+    const dir=path.join(outbox,workspace_id,export_id); await mkdir(dir,{recursive:true}); await chmod(path.dirname(dir),0o2750); await chmod(dir,0o2750);
+    await writeFile(path.join(dir,'receipt.json'),JSON.stringify(receipt)); await writeFile(path.join(dir,'content'),bytes);
+    for (const f of ['receipt.json','content']) { await chown(path.join(dir,f),process.getuid(),outboxGid); await chmod(path.join(dir,f),0o440); }
+    const artifact=await call('workspace_adopt_export',{workspace_id,export_id,sha256,size_bytes:bytes.length}); assert.equal(artifact.sha256,sha256);
+    await chmod(store,0o2777);
+    await assert.rejects(call('workspace_create',{}),{code:'UNSAFE_STORAGE'});
+  } finally { for (const k of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_OUTBOX_DIR']) delete process.env[k]; await rm(root,{recursive:true,force:true}); }
+});

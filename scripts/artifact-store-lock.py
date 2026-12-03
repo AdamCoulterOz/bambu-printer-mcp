@@ -19,7 +19,9 @@ def open_dir(path, boundary, gid):
                 current += '/' + component
                 if current == boundary or current.startswith(boundary + '/'):
                     info = os.fstat(fd)
-                    if info.st_gid != gid or stat.S_IMODE(info.st_mode) != 0o2750:
+                    # A platform-managed shared outbox root may be group-writable.
+                    allowed = (0o2750, 0o2770) if current == boundary else (0o2750,)
+                    if info.st_gid != gid or stat.S_IMODE(info.st_mode) not in allowed:
                         raise ValueError('invalid outbox directory permissions')
         return fd
     except BaseException:
