@@ -88,6 +88,31 @@ test("the sync looks up unknown addresses once and keeps failures for listing", 
   assert.equal(registry.length, 2, "a failed refresh keeps the last list");
 });
 
+test("addresses are read again when old or on a forced refresh; account names follow the account", async () => {
+  const registry = loadPrinterRegistry({}, NO_DEFAULT, MODELS);
+  let name = "Office", address = "10.0.0.2";
+  const lookups = [];
+  const account = {
+    async listPrinterRoutes() { return [{ ...X2D, name }]; },
+    async getCloudMqttCredentials() { return { url: "mqtts://example.invalid", username: "u_1", password: "t" }; },
+  };
+  const sync = new AccountPrinterSync(registry, account, MODELS, { maxAgeMs: 0, hostMaxAgeMs: 60_000, readHost: async () => { lookups.push(address); return address; } });
+  await sync.refresh();
+  address = "10.0.0.7"; name = "Workshop";
+  await sync.refresh();
+  assert.deepEqual(registry.map(p => [p.name, p.host]), [["Workshop", "10.0.0.2"]], "a fresh address is kept; the new name is used");
+  await sync.refresh(true);
+  assert.deepEqual(registry.map(p => p.host), ["10.0.0.7"]);
+  assert.equal(lookups.length, 2);
+});
+
+test("a call with no arguments reaches the account default", () => {
+  const registry = loadPrinterRegistry({}, NO_DEFAULT, MODELS);
+  assert.equal(applyPrinterSelection(undefined, registry), undefined);
+  mergeAccountPrinters(registry, [X2D], new Map([["20PTEST", "10.0.0.2"]]), MODELS);
+  assert.equal(applyPrinterSelection(undefined, registry).bambu_serial, "20PTEST");
+});
+
 test("readHostFromCloud subscribes, asks for a full report and returns the address", async () => {
   const published = [];
   const client = new EventEmitter();

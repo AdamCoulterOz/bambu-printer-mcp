@@ -94,8 +94,12 @@ function findPrinter(registry, wanted) {
  * is refused rather than silently mixing two printers.
  */
 export function applyPrinterSelection(args, registry, accepted) {
-    if (!args)
-        return args;
+    if (!args) {
+        // A call with no arguments still reaches the account's default printer.
+        if (!registry.some(p => p.isDefault && p.source === "account"))
+            return args;
+        args = {};
+    }
     const requested = args.printer;
     let printer;
     if (requested !== undefined) {

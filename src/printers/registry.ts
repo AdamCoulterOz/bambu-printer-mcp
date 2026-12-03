@@ -139,7 +139,11 @@ export function applyPrinterSelection(
   registry: ConfiguredPrinter[],
   accepted?: ReadonlySet<string>,
 ): Record<string, unknown> | undefined {
-  if (!args) return args;
+  if (!args) {
+    // A call with no arguments still reaches the account's default printer.
+    if (!registry.some(p => p.isDefault && p.source === "account")) return args;
+    args = {};
+  }
   const requested = args.printer;
   let printer: ConfiguredPrinter | undefined;
   if (requested !== undefined) {

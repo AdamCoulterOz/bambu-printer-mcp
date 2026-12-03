@@ -109,6 +109,9 @@ export function mergeAccountPrinters(
     }
     const model = accountPrinterModel(route, validModels);
     if (existing) {
+      // An account printer follows its account name, unless another printer holds it.
+      const taken = new Set(registry.filter(printer => printer !== existing).map(printer => printer.name.toLowerCase()));
+      existing.name = unique(route.name.trim(), taken, serial);
       existing.token = route.accessCode || existing.token;
       existing.host = host || existing.host;
       existing.model = model || existing.model;
@@ -130,7 +133,8 @@ export function mergeAccountPrinters(
  * `maxAgeMs` unless forced, and never throws (a failure is kept for listing).
  */
 export class AccountPrinterSync {
-  private hosts = new Map<string, string>();
+  /** Addresses read from the printers' reports, re-read after `hostMaxAgeMs` or on a forced refresh. */
+  private hosts = new Map<string, { host: string; at: number }>();
   private refreshedAt = 0;
   private running: Promise<void> | undefined;
   lastError: string | undefined;
@@ -138,30 +142,34 @@ export class AccountPrinterSync {
     private readonly registry: ConfiguredPrinter[],
     private readonly account: AccountPrinterSource,
     private readonly validModels: readonly string[],
-    private readonly options: { defaultName?: string; maxAgeMs?: number; readHost?: typeof readHostFromCloud } = {},
+    private readonly options: { defaultName?: string; maxAgeMs?: number; hostMaxAgeMs?: number; readHost?: typeof readHostFromCloud } = {},
   ) {}
 
   get synced(): boolean { return this.refreshedAt > 0; }
 
   async refresh(force = false): Promise<void> {
     if (!force && Date.now() - this.refreshedAt < (this.options.maxAgeMs ?? 10 * 60_000)) return;
-    this.running ??= this.load().finally(() => { this.running = undefined; });
+    this.running ??= this.load(force).finally(() => { this.running = undefined; });
     return this.running;
   }
 
-  private async load(): Promise<void> {
+  private async load(force: boolean): Promise<void> {
     try {
       const routes = await this.account.listPrinterRoutes();
-      for (const route of routes) {
+      const now = Date.now(), hostMaxAge = this.options.hostMaxAgeMs ?? 60 * 60_000;
+      // Printers are asked in parallel, so one offline printer costs one timeout, not one each.
+      await Promise.all(routes.map(async route => {
         const serial = route.serial.trim().toUpperCase();
         const configured = this.registry.find(printer => printer.serial === serial && printer.source !== "account");
-        if (this.hosts.has(serial) || configured?.host) continue;
+        const known = this.hosts.get(serial);
+        if (configured?.host || (known && !force && now - known.at < hostMaxAge)) return;
         try {
           const host = await (this.options.readHost ?? readHostFromCloud)(await this.account.getCloudMqttCredentials(route.serial), route.serial);
-          if (host) this.hosts.set(serial, host);
-        } catch { /* offline or not reachable: listed without an address, retried next refresh */ }
-      }
-      mergeAccountPrinters(this.registry, routes, this.hosts, this.validModels, this.options.defaultName);
+          if (host) this.hosts.set(serial, { host, at: Date.now() });
+        } catch { /* offline or not reachable: keeps its last address, retried next refresh */ }
+      }));
+      const hosts = new Map([...this.hosts].map(([serial, entry]) => [serial, entry.host]));
+      mergeAccountPrinters(this.registry, routes, hosts, this.validModels, this.options.defaultName);
       this.refreshedAt = Date.now();
       this.lastError = undefined;
     } catch (error) {

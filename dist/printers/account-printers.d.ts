@@ -44,6 +44,7 @@ export declare class AccountPrinterSync {
     private readonly account;
     private readonly validModels;
     private readonly options;
+    /** Addresses read from the printers' reports, re-read after `hostMaxAgeMs` or on a forced refresh. */
     private hosts;
     private refreshedAt;
     private running;
@@ -51,6 +52,7 @@ export declare class AccountPrinterSync {
     constructor(registry: ConfiguredPrinter[], account: AccountPrinterSource, validModels: readonly string[], options?: {
         defaultName?: string;
         maxAgeMs?: number;
+        hostMaxAgeMs?: number;
         readHost?: typeof readHostFromCloud;
     });
     get synced(): boolean;

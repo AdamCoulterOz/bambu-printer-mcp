@@ -311,12 +311,28 @@ const PRINTER_REGISTRY: ConfiguredPrinter[] = (() => {
 const ACCOUNT_PRINTERS = accountPrintersEnabled(process.env)
   ? new AccountPrinterSync(PRINTER_REGISTRY, accountManager, VALID_BAMBU_MODELS, { defaultName: process.env.BAMBU_PRINTER_NAME })
   : undefined;
-async function syncAccountPrinters(wanted?: unknown): Promise<void> {
+async function syncAccountPrinters(force = false): Promise<void> {
   if (!ACCOUNT_PRINTERS) return;
-  try { if ((await accountManager.status()).state !== "ready") return; } catch { return; }
+  try {
+    // An expired access token that can be renewed is renewed by the printer list read itself.
+    const status = await accountManager.status();
+    if (status.state !== "ready" && !(status.state === "expired" && status.refreshState === "available")) return;
+  } catch { return; }
+  await ACCOUNT_PRINTERS.refresh(force);
+}
+/**
+ * A printer call never waits for the account, so stop, pause and heater-off stay
+ * immediate. Only a call naming a printer the server doesn't know yet waits for a
+ * fresh account list, since there is no route to use without it.
+ */
+async function syncAccountPrintersForCall(name: string, wanted: unknown): Promise<void> {
+  if (!ACCOUNT_PRINTERS) return;
   const key = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
-  const unknown = Boolean(key) && !PRINTER_REGISTRY.some(p => p.name.toLowerCase() === key || p.serial.toLowerCase() === key);
-  await ACCOUNT_PRINTERS.refresh(unknown);
+  if (key && !PRINTER_REGISTRY.some(p => p.name.toLowerCase() === key || p.serial.toLowerCase() === key)) return syncAccountPrinters(true);
+  // With no printer set up by environment there is no route until the first list arrives.
+  const onlyAccount = !PRINTER_REGISTRY.some(p => p.source !== "account");
+  if (name === "list_configured_printers" || (onlyAccount && !ACCOUNT_PRINTERS.synced)) return syncAccountPrinters();
+  void syncAccountPrinters();
 }
 if (ACCOUNT_PRINTERS) {
   void syncAccountPrinters();
@@ -4283,7 +4299,7 @@ export class BambuPrinterMCPServer {
       const declared = await declaredArguments(name);
       if (name === "list_configured_printers" || isQueueTool(name) || isDryingTool(name)
         || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
-        await syncAccountPrinters(requestedArgs?.printer);
+        await syncAccountPrintersForCall(name, requestedArgs?.printer);
       }
       // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
       if (isDryingTool(name)) {
