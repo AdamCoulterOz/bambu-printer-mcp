@@ -18,6 +18,7 @@ import { physicalProblems } from "./counterpart/visual-evidence.js";
 import { flightKey } from "./counterpart/flight-record.js";
 import { FLIGHT_RECORD_PROPERTIES, FLIGHT_RECORD_DESCRIPTION, FLIGHT_RECORD_OUTPUT_SCHEMA, flightReadOptions, flightRecordResult, FLIGHT_ASSESS_PROPERTIES, FLIGHT_ASSESS_REQUIRED, FLIGHT_ASSESS_DESCRIPTION, PRINT_EVIDENCE_GUIDANCE, visualSubmission } from "./counterpart/flight-tools.js";
 import { CAMERA_STREAM_TOOLS } from "./printers/camera-tools.js";
+import { AccountPrinterSync, accountPrintersEnabled } from "./printers/account-printers.js";
 import { applyPrinterSelection, describePrinters, loadPrinterRegistry, PrinterSelectionError, withPrinterChoice } from "./printers/registry.js";
 import { withAnnotations } from "./tool-annotations.js";
 import { resolveSignedControlConfiguration, signedControlConfiguration, SignedTransport, sendSignedControl, sendTypedLight, signedControlsRequested, accountManager } from "./signing-transport.js";
@@ -261,6 +262,32 @@ const PRINTER_REGISTRY = (() => {
         return loadPrinterRegistry({}, defaults, VALID_BAMBU_MODELS);
     }
 })();
+/**
+ * Every printer on the signed-in Bambu account joins the registry (account-printers.ts),
+ * so a printer added to the account needs no setting here. BAMBU_ACCOUNT_PRINTERS=false
+ * turns this off. Refreshed in the background and before printer tool calls.
+ */
+const ACCOUNT_PRINTERS = accountPrintersEnabled(process.env)
+    ? new AccountPrinterSync(PRINTER_REGISTRY, accountManager, VALID_BAMBU_MODELS, { defaultName: process.env.BAMBU_PRINTER_NAME })
+    : undefined;
+async function syncAccountPrinters(wanted) {
+    if (!ACCOUNT_PRINTERS)
+        return;
+    try {
+        if ((await accountManager.status()).state !== "ready")
+            return;
+    }
+    catch {
+        return;
+    }
+    const key = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
+    const unknown = Boolean(key) && !PRINTER_REGISTRY.some(p => p.name.toLowerCase() === key || p.serial.toLowerCase() === key);
+    await ACCOUNT_PRINTERS.refresh(unknown);
+}
+if (ACCOUNT_PRINTERS) {
+    void syncAccountPrinters();
+    setInterval(() => void syncAccountPrinters(), 10 * 60000).unref();
+}
 /** The Send dialog options a caller set explicitly; the rest resolve as Bambu Studio does (studio-print-options.ts). */
 function callerPrintOptions(args) {
     const flag = (value) => value === undefined ? undefined : Boolean(value);
@@ -3754,6 +3781,11 @@ export class BambuPrinterMCPServer {
         server.setRequestHandler(CallToolRequestSchema, (request, extra) => withRequestOwner(server, extra, () => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
             extra.signal.throwIfAborted();
             const { name, arguments: requestedArgs } = request.params;
+            const declared = await declaredArguments(name);
+            if (name === "list_configured_printers" || isQueueTool(name) || isDryingTool(name)
+                || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
+                await syncAccountPrinters(requestedArgs?.printer);
+            }
             // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
             if (isDryingTool(name)) {
                 try {
@@ -3779,7 +3811,7 @@ export class BambuPrinterMCPServer {
             try {
                 if (PRINTER_REGISTRY_ERROR && requestedArgs?.printer !== undefined)
                     throw new PrinterSelectionError(PRINTER_REGISTRY_ERROR);
-                args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, await declaredArguments(name));
+                args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, declared);
             }
             catch (error) {
                 if (!(error instanceof PrinterSelectionError))
@@ -4033,7 +4065,8 @@ export class BambuPrinterMCPServer {
                     case "list_configured_printers":
                         if (args && Object.keys(args).length)
                             throw new Error("list_configured_printers does not accept arguments.");
-                        result = { printers: describePrinters(PRINTER_REGISTRY), ...(PRINTER_REGISTRY_ERROR ? { error: PRINTER_REGISTRY_ERROR } : {}) };
+                        result = { printers: describePrinters(PRINTER_REGISTRY), ...(PRINTER_REGISTRY_ERROR ? { error: PRINTER_REGISTRY_ERROR } : {}),
+                            ...(ACCOUNT_PRINTERS?.lastError ? { account_error: ACCOUNT_PRINTERS.lastError } : {}) };
                         break;
                     case "account_list_filament_inventory":
                         if (args && Object.keys(args).length)

@@ -13,6 +13,8 @@ import { withAccountLock } from './session-store.js';
 export type AccountRegion = 'global' | 'china';
 export interface CloudMqttCredentials { url: string; username: string; password: string; assertCurrent(): Promise<void>; assertGenerationCurrent(): void }
 export interface BoundPrinter { serial: string; name: string; model: string }
+/** Secret-bearing: carries the printer's LAN access code. Never return it from an MCP tool. */
+export interface BoundPrinterRoute extends BoundPrinter { modelCode: string; accessCode: string }
 interface Session { version: 1; region: AccountRegion; token: string; expiresAt: number | null; refreshToken?: string; refreshExpiresAt?: number | null; refreshPending?: boolean; identity?: string; authorityEpoch?: string }
 type Json = Record<string, unknown>;
 interface ActionAuthority {generation:number; signal:AbortSignal}
@@ -654,6 +656,35 @@ export class AccountManager {
       if (!shortString(d.dev_id)) throw new Error('Bambu returned an invalid printer identity.');
       return { serial: d.dev_id, name: typeof d.name === 'string' ? d.name : '', model: typeof d.dev_product_name === 'string' ? d.dev_product_name : typeof d.dev_model_name === 'string' ? d.dev_model_name : '' };
     });
+  }
+  /**
+   * Secret-bearing adapter boundary for the printer list: the bound printers with their
+   * current LAN access codes, so the server can address every printer on the account
+   * without a per-printer setting. Never return this object from an MCP tool.
+   */
+  async listPrinterRoutes(signal?: AbortSignal): Promise<BoundPrinterRoute[]> {
+    const action=this.beginAction();
+    const session=await this.session(signal,action);
+    this.assertAction(action);
+    const read = async (s: Session): Promise<BoundPrinterRoute[]> => {
+      const result = await this.vendor.request(s.region, '/v1/iot-service/api/user/bind', undefined, s.token, signal);
+      signal?.throwIfAborted();
+      this.assertAction(action);
+      if (!Array.isArray(result.devices)) throw new Error('Bambu returned an invalid printer list.');
+      return result.devices.flatMap((device: unknown): BoundPrinterRoute[] => {
+        if (!device || typeof device !== 'object' || Array.isArray(device)) return [];
+        const d = device as Json;
+        if (!shortString(d.dev_id)) return [];
+        const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+        return [{ serial: d.dev_id, name: text(d.name), model: text(d.dev_product_name) || text(d.dev_model_name),
+          modelCode: text(d.dev_model_name), accessCode: shortString(d.dev_access_code) ? d.dev_access_code : '' }];
+      });
+    };
+    try { return await read(session); }
+    catch (e) {
+      if (!(e instanceof AccountAuthenticationError)) throw e;
+      return read(await this.refreshSession(session,true,signal,action));
+    }
   }
   /** Secret-bearing adapter boundary. Never return this object from an MCP tool. */
   async getCloudMqttCredentials(serial: string, signal?: AbortSignal, action:ActionAuthority=this.beginAction()): Promise<CloudMqttCredentials> {

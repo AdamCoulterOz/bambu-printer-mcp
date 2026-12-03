@@ -14,6 +14,11 @@ export interface BoundPrinter {
     name: string;
     model: string;
 }
+/** Secret-bearing: carries the printer's LAN access code. Never return it from an MCP tool. */
+export interface BoundPrinterRoute extends BoundPrinter {
+    modelCode: string;
+    accessCode: string;
+}
 type Json = Record<string, unknown>;
 interface ActionAuthority {
     generation: number;
@@ -92,6 +97,12 @@ export declare class AccountManager {
     }>;
     listPrinters(): Promise<BoundPrinter[]>;
     private boundPrinters;
+    /**
+     * Secret-bearing adapter boundary for the printer list: the bound printers with their
+     * current LAN access codes, so the server can address every printer on the account
+     * without a per-printer setting. Never return this object from an MCP tool.
+     */
+    listPrinterRoutes(signal?: AbortSignal): Promise<BoundPrinterRoute[]>;
     /** Secret-bearing adapter boundary. Never return this object from an MCP tool. */
     getCloudMqttCredentials(serial: string, signal?: AbortSignal, action?: ActionAuthority): Promise<CloudMqttCredentials>;
     private cloudMqttCredentialsForSession;

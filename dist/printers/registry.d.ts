@@ -18,6 +18,8 @@ export interface ConfiguredPrinter {
     connectionMode?: string;
     connectionType?: string;
     isDefault: boolean;
+    /** "account" when the printer came from the signed-in Bambu account (account-printers.ts). */
+    source?: "configured" | "account";
 }
 export interface DefaultPrinterConfig {
     name?: string;
@@ -41,8 +43,9 @@ export declare function describePrinters(registry: ConfiguredPrinter[]): {
     name: string;
     serial: string;
     model: string | null;
-    host: string;
+    host: string | null;
     default: boolean;
+    source: "account" | "configured";
     access_code_configured: boolean;
 }[];
 export declare const PRINTER_ARGUMENT: {

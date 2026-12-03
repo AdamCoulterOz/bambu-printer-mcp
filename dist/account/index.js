@@ -910,6 +910,41 @@ export class AccountManager {
             return { serial: d.dev_id, name: typeof d.name === 'string' ? d.name : '', model: typeof d.dev_product_name === 'string' ? d.dev_product_name : typeof d.dev_model_name === 'string' ? d.dev_model_name : '' };
         });
     }
+    /**
+     * Secret-bearing adapter boundary for the printer list: the bound printers with their
+     * current LAN access codes, so the server can address every printer on the account
+     * without a per-printer setting. Never return this object from an MCP tool.
+     */
+    async listPrinterRoutes(signal) {
+        const action = this.beginAction();
+        const session = await this.session(signal, action);
+        this.assertAction(action);
+        const read = async (s) => {
+            const result = await this.vendor.request(s.region, '/v1/iot-service/api/user/bind', undefined, s.token, signal);
+            signal?.throwIfAborted();
+            this.assertAction(action);
+            if (!Array.isArray(result.devices))
+                throw new Error('Bambu returned an invalid printer list.');
+            return result.devices.flatMap((device) => {
+                if (!device || typeof device !== 'object' || Array.isArray(device))
+                    return [];
+                const d = device;
+                if (!shortString(d.dev_id))
+                    return [];
+                const text = (value) => typeof value === 'string' ? value.trim() : '';
+                return [{ serial: d.dev_id, name: text(d.name), model: text(d.dev_product_name) || text(d.dev_model_name),
+                        modelCode: text(d.dev_model_name), accessCode: shortString(d.dev_access_code) ? d.dev_access_code : '' }];
+            });
+        };
+        try {
+            return await read(session);
+        }
+        catch (e) {
+            if (!(e instanceof AccountAuthenticationError))
+                throw e;
+            return read(await this.refreshSession(session, true, signal, action));
+        }
+    }
     /** Secret-bearing adapter boundary. Never return this object from an MCP tool. */
     async getCloudMqttCredentials(serial, signal, action = this.beginAction()) {
         this.assertAction(action);
