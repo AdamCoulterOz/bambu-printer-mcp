@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The HTTP server can run behind a platform that signs callers in itself. With `MCP_HTTP_PLATFORM_AUTH=1` it needs no bearer token or Host allowlist; it admits a request only when it carries the platform's `X-Auth-User` header, limited to the users in `MCP_HTTP_PLATFORM_USERS` when that is set. A one-use HTTPS upload URL is still accepted without the header, since the URL is its own credential. Do not set it unless only the platform can reach the server.
+
 - Every printer on the signed-in Bambu account is now added to the server's printer list by itself, with its name, serial, model and current LAN access code from the account and its LAN address from its own cloud report. A printer added to or removed from the account needs no setting change. Printers set up by environment or `BAMBU_PRINTERS(_FILE)` keep their values. `list_configured_printers` shows each printer's `source` and any `account_error`. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.
 
 - Add automatic AMS drying for AMS 2 Pro and AMS HT units, enabled by `BAMBU_DRYING_DIR`. Each unit is `off`, `full` (a recipe cycle when it stays humid, at most daily) or `keep_dry` (low-temperature heating whenever absolute humidity is above a set point in g/m³). It heats only while the printer is idle and every loaded spool is a known Bambu RFID filament. It never retries an uncertain start and never stops drying someone else started. It watches how well each run dries the AMS, asks for the desiccant to be replaced when runs stop working, and checks the new desiccant afterwards. New tool `ams_drying`; Home Assistant events `bambu_lab_ams_drying` and `bambu_lab_ams_drying_command`. Signed controls now accept `ams_filament_drying` within the AMS temperature and duration limits.

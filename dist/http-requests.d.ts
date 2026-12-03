@@ -3,6 +3,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { HttpSessionOptions } from './http-sessions.js';
 /** Stateless wire tickets hold compatibility metadata; only in-flight exchanges occupy memory. */
 type HttpOptions = HttpSessionOptions & {
+    platformAuth?: boolean;
+    platformUsers?: Set<string>;
     serverInfo?: {
         name: string;
         version: string;
@@ -48,6 +50,7 @@ export declare class HttpRequests {
     private ticket;
     private verify;
     private validHost;
+    private platformUser;
     private denied;
     private handle;
     close(): Promise<void>;
