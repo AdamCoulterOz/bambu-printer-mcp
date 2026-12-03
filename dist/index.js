@@ -5585,6 +5585,9 @@ export class BambuPrinterMCPServer {
         this.httpRuntime = new HttpRequests({
             host: httpHost, port: httpPort, path: httpPath, enableJsonResponse, allowedOrigins,
             allowedHosts: parseCsvEnv(process.env.MCP_HTTP_ALLOWED_HOSTS), bearerToken: httpBearerToken(),
+            // MCP_HTTP_PLATFORM_AUTH=1: a platform in front signs callers in and sends X-Auth-User.
+            platformAuth: process.env.MCP_HTTP_PLATFORM_AUTH === "1",
+            platformUsers: new Set([...parseCsvEnv(process.env.MCP_HTTP_PLATFORM_USERS)].map(user => user.toLowerCase())),
             serverInfo: SERVER_INFO,
             onUnsettled: () => { console.error("[MCP Shutdown] An operation did not settle after cancellation; outcomes may be unknown. Forcing shutdown."); void this.shutdown(1); },
             instructions: SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + AGENT_WORKFLOW_INSTRUCTIONS + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : ""),

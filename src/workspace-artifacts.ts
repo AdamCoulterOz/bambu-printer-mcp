@@ -28,9 +28,9 @@ const num = (name: string, fallback: number, max: number) => {
   if (!/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) > max) return fail('INVALID_CONFIGURATION', `Invalid ${name}.`, 'Correct the server configuration.');
   return Number(v);
 };
-type Entry = { filename: string; size_bytes: number; sha256: string; created?: number; updated?: number; offset?: number; kind?: string; ticket_hash?: string; ticket_expires?: number };
+type Entry = { filename: string; size_bytes: number; sha256: string; created?: number; updated?: number; offset?: number; kind?: string; ticket_hash?: string; ticket_expires?: number; link_id?: string };
 type State = { version: 1; workspaces: Record<string, { name?: string; uploads: Record<string, Entry>; artifacts: Record<string, Entry> }> };
-type Config = { root: string; outbox?: string; uploadBase?: URL; gid?: number; maxFile: number; maxTotal: number; slots: number; workspaces: number; idle: number; hard: number };
+type Config = { root: string; outbox?: string; uploadBase?: URL; links?: { url: string; token: string }; gid?: number; maxFile: number; maxTotal: number; slots: number; workspaces: number; idle: number; hard: number };
 function config(): Config {
   const root = process.env.BAMBU_ARTIFACT_DIR;
   if (!root || !path.isAbsolute(root)) return fail('FEATURE_UNAVAILABLE', 'Artifact storage is not configured.', 'Configure an absolute BAMBU_ARTIFACT_DIR.');
@@ -43,7 +43,15 @@ function config(): Config {
     try { uploadBase = new URL(process.env.BAMBU_ARTIFACT_UPLOAD_BASE_URL); } catch { return fail('INVALID_CONFIGURATION', 'Invalid artifact upload base URL.'); }
     if (uploadBase.protocol !== 'https:' || uploadBase.username || uploadBase.password || uploadBase.search || uploadBase.hash || (uploadBase.port && uploadBase.port !== '443') || uploadBase.pathname.endsWith('/')) return fail('INVALID_CONFIGURATION', 'Artifact upload base URL must be a bare HTTPS route without a trailing slash.');
   }
-  const c = { root: path.resolve(root), outbox: outbox && path.resolve(outbox), uploadBase, gid: group === undefined ? undefined : Number(group), maxFile: num('BAMBU_ARTIFACT_MAX_FILE_BYTES', 128 * 1024 ** 2, 1024 ** 3), maxTotal: num('BAMBU_ARTIFACT_MAX_TOTAL_BYTES', 2 * 1024 ** 3, 64 * 1024 ** 3), slots: num('BAMBU_ARTIFACT_MAX_SLOTS', 512, 4096), workspaces: num('BAMBU_ARTIFACT_MAX_WORKSPACES', 128, 1024), idle: num('BAMBU_ARTIFACT_UPLOAD_IDLE_SECONDS', 3600, 86400) * 1000, hard: num('BAMBU_ARTIFACT_UPLOAD_HARD_SECONDS', 14400, 604800) * 1000 };
+  // Under lab-app, upload links come from the platform (LABAPP_URL, LABAPP_TOKEN):
+  // it serves /upload/<ticket> only through a one-use link it checks itself.
+  let links: Config['links'];
+  if (process.env.LABAPP_URL || process.env.LABAPP_TOKEN) {
+    const url = process.env.LABAPP_URL ?? '', token = (process.env.LABAPP_TOKEN ?? '').trim();
+    if (!/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(url) || !token || /\s/.test(token)) return fail('INVALID_CONFIGURATION', 'LABAPP_URL and LABAPP_TOKEN must be set together.');
+    links = { url: url.replace(/\/+$/, ''), token };
+  }
+  const c = { root: path.resolve(root), outbox: outbox && path.resolve(outbox), uploadBase, links, gid: group === undefined ? undefined : Number(group), maxFile: num('BAMBU_ARTIFACT_MAX_FILE_BYTES', 128 * 1024 ** 2, 1024 ** 3), maxTotal: num('BAMBU_ARTIFACT_MAX_TOTAL_BYTES', 2 * 1024 ** 3, 64 * 1024 ** 3), slots: num('BAMBU_ARTIFACT_MAX_SLOTS', 512, 4096), workspaces: num('BAMBU_ARTIFACT_MAX_WORKSPACES', 128, 1024), idle: num('BAMBU_ARTIFACT_UPLOAD_IDLE_SECONDS', 3600, 86400) * 1000, hard: num('BAMBU_ARTIFACT_UPLOAD_HARD_SECONDS', 14400, 604800) * 1000 };
   if (c.idle > c.hard) return fail('INVALID_CONFIGURATION', 'Upload idle lease exceeds hard lease.');
   return c;
 }
@@ -311,8 +319,21 @@ export const workspaceArtifactTools: Tool[] = specs.map(([name,description,prope
 
 /** The public route is fixed by deployment configuration, never by Host input. */
 export function workspaceArtifactUploadPath(): string | undefined {
-  const base = config().uploadBase;
-  return base ? `${base.pathname}/workspace-uploads/` : undefined;
+  return uploadPrefix(config());
+}
+function uploadPrefix(c: Config): string | undefined {
+  if (c.links) return '/upload/';
+  return c.uploadBase ? `${c.uploadBase.pathname}/workspace-uploads/` : undefined;
+}
+const LINK_SECONDS = 15 * 60;
+async function labAppLink(c: Config, method: 'POST' | 'DELETE', suffix: string, body?: unknown): Promise<any> {
+  const response = await fetch(`${c.links!.url}/links${suffix}`, { method, redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { authorization: `Bearer ${c.links!.token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  if (!response.ok) fail('FEATURE_UNAVAILABLE', `lab-app refused the upload link (HTTP ${response.status}).`);
+  return method === 'POST' ? response.json() : undefined;
+}
+async function revokeLink(c: Config, entry: Entry | undefined): Promise<void> {
+  if (c.links && entry?.link_id) await labAppLink(c, 'DELETE', `/${encodeURIComponent(entry.link_id)}`).catch(() => {});
 }
 
 /**
@@ -323,12 +344,14 @@ export function workspaceArtifactUploadPath(): string | undefined {
 export async function handleWorkspaceArtifactUpload(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   let c: Config;
   try { c = config(); } catch { return false; }
-  const prefix = c.uploadBase ? `${c.uploadBase.pathname}/workspace-uploads/` : undefined;
+  const prefix = uploadPrefix(c);
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
   if (!prefix || !pathname.startsWith(prefix)) return false;
   const ticket = pathname.slice(prefix.length);
   const reject = (status: number) => { res.writeHead(status, {'Cache-Control':'no-store'}); res.end(); };
   if (req.method !== 'PUT' || !validId(ticket) || pathname !== `${prefix}${ticket}`) { reject(404); return true; }
+  // lab-app sets X-Auth-Link only on requests made through a link it issued.
+  if (c.links && req.headers['x-auth-link'] !== 'upload') { reject(404); return true; }
   req.setTimeout?.(15 * 60 * 1000);
   const length = req.headers['content-length'];
   if (typeof length !== 'string' || !/^\d+$/.test(length)) { reject(411); return true; }
@@ -412,10 +435,10 @@ export async function handleWorkspaceArtifactTool(name: string, args: unknown, o
       if (name === 'workspace_status') return {version:1,workspace_id:wid,uploads:Object.entries(w.uploads).map(([upload_id,e])=>({upload_id,filename:e.filename,size_bytes:e.size_bytes,sha256:e.sha256,offset:e.offset,created:e.created,updated:e.updated,kind:e.kind})),artifacts:Object.entries(w.artifacts).map(([artifact_id,e])=>result(wid,artifact_id,e,c))};
       if (name === 'workspace_delete') { if (Object.keys(w.uploads).length || Object.keys(w.artifacts).length) fail('WORKSPACE_NOT_EMPTY','Delete artifacts and abort uploads first.'); delete s.workspaces[wid]; return {version:1,workspace_id:wid,deleted:true}; }
       if (name === 'workspace_upload_begin') { const fn=filename(a.filename), size=integer(a.size_bytes,0,c.maxFile); if (!hashOk(a.sha256)) fail('INVALID_ARGUMENT','Invalid SHA-256.'); quota(s,c,size); const uid=id(); const h=await fs.open(inputPath(c,uid),'wx',0o600); try { await h.sync(); } finally { await h.close(); } await syncDir(path.join(c.root,'private','incoming')); w.uploads[uid]={filename:fn,size_bytes:size,sha256:a.sha256,offset:0,created:Date.now(),updated:Date.now(),kind:'upload'}; return {version:1,workspace_id:wid,upload_id:uid,offset:0,size_bytes:size,sha256:a.sha256,filename:fn}; }
-      if (name === 'workspace_upload_begin_https') { const fn=filename(a.filename), size=integer(a.size_bytes,0,c.maxFile), uploadUrl=c.uploadBase?.toString(); if (!hashOk(a.sha256)) fail('INVALID_ARGUMENT','Invalid SHA-256.'); if (!uploadUrl) fail('FEATURE_UNAVAILABLE','Raw HTTPS upload is not configured.','Configure BAMBU_ARTIFACT_UPLOAD_BASE_URL and its gateway route.'); quota(s,c,size); const uid=id(), ticket=id(), now=Date.now(), expires=now+15*60*1000; const h=await fs.open(inputPath(c,uid),'wx',0o600); try { await h.sync(); } finally { await h.close(); } await syncDir(path.join(c.root,'private','incoming')); w.uploads[uid]={filename:fn,size_bytes:size,sha256:a.sha256,offset:0,created:now,updated:now,kind:'http',ticket_hash:ticketHash(ticket),ticket_expires:expires}; return {version:1,workspace_id:wid,upload_id:uid,upload_url:`${uploadUrl}/workspace-uploads/${ticket}`,method:'PUT',size_bytes:size,sha256:a.sha256,expires_at:new Date(expires).toISOString()}; }
+      if (name === 'workspace_upload_begin_https') { const fn=filename(a.filename), size=integer(a.size_bytes,0,c.maxFile), uploadUrl=c.links ? 'lab-app' : c.uploadBase?.toString(); if (!hashOk(a.sha256)) fail('INVALID_ARGUMENT','Invalid SHA-256.'); if (!uploadUrl) fail('FEATURE_UNAVAILABLE','Raw HTTPS upload is not configured.','Configure BAMBU_ARTIFACT_UPLOAD_BASE_URL and its gateway route, or LABAPP_URL and LABAPP_TOKEN.'); quota(s,c,size); const uid=id(), ticket=id(), now=Date.now(), expires=now+LINK_SECONDS*1000; let link: {url:string; id?:string} | undefined; if (c.links) { const made=await labAppLink(c,'POST','',{link:'upload',path:`/upload/${ticket}`}); if (typeof made?.url !== 'string' || !/^https:\/\//.test(made.url)) fail('FEATURE_UNAVAILABLE','lab-app returned no upload link.'); link={url:made.url,...(typeof made.id === 'string' ? {id:made.id} : {})}; } const h=await fs.open(inputPath(c,uid),'wx',0o600); try { await h.sync(); } finally { await h.close(); } await syncDir(path.join(c.root,'private','incoming')); w.uploads[uid]={filename:fn,size_bytes:size,sha256:a.sha256,offset:0,created:now,updated:now,kind:'http',ticket_hash:ticketHash(ticket),ticket_expires:expires,...(link?.id ? {link_id:link.id} : {})}; return {version:1,workspace_id:wid,upload_id:uid,upload_url:link ? link.url : `${uploadUrl}/workspace-uploads/${ticket}`,method:'PUT',size_bytes:size,sha256:a.sha256,expires_at:new Date(expires).toISOString()}; }
       if (name.startsWith('workspace_upload_')) {
         const uid=getId(a.upload_id,'upload'); const u=w.uploads[uid]; if (!u || (u.kind !== 'upload' && u.kind !== 'http' && u.kind !== 'http-streaming')) return fail('UPLOAD_NOT_FOUND','Upload was not found.'); if (u.kind==='http-streaming') return fail('UPLOAD_IN_PROGRESS','HTTPS upload is still receiving bytes.','Cancel the client PUT, wait for it to settle, then inspect workspace status before aborting.');
-        if (name === 'workspace_upload_abort') { delete w.uploads[uid]; await saveLedger(c,s); await fs.rm(inputPath(c,uid),{force:true}); return {version:1,workspace_id:wid,upload_id:uid,aborted:true}; }
+        if (name === 'workspace_upload_abort') { await revokeLink(c,u); delete w.uploads[uid]; await saveLedger(c,s); await fs.rm(inputPath(c,uid),{force:true}); return {version:1,workspace_id:wid,upload_id:uid,aborted:true}; }
         if (u.kind === 'http' && name === 'workspace_upload_chunk') return fail('UPLOAD_NOT_FOUND','Upload uses its one-time HTTPS URL.');
         if (name === 'workspace_upload_chunk') { const offset=integer(a.offset,0,u.size_bytes); if (offset !== u.offset) fail('OFFSET_MISMATCH','Chunk offset does not match the persisted upload offset.'); if (typeof a.data_base64 !== 'string' || a.data_base64.length > 699052 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(a.data_base64)) fail('INVALID_ARGUMENT','Invalid base64.'); const b=Buffer.from(a.data_base64,'base64'); if (!b.length || b.length > 512*1024 || offset+b.length > u.size_bytes || b.toString('base64') !== a.data_base64) fail('INVALID_ARGUMENT','Invalid upload chunk size or encoding.'); const h=await fs.open(inputPath(c,uid),C.O_WRONLY|C.O_NOFOLLOW); try { const st=await h.stat(); if (!st.isFile() || st.size !== offset) fail('FILE_CHANGED','Upload file differs from its recorded offset.'); let written=0; while (written < b.length) { const part=await h.write(b,written,b.length-written,offset+written); if (!part.bytesWritten) fail('STORAGE_ERROR','Upload write made no progress.'); written+=part.bytesWritten; } await h.sync(); } finally {await h.close();} u.offset=offset+b.length; u.updated=Date.now(); return {version:1,workspace_id:wid,upload_id:uid,offset:u.offset}; }
         if (name === 'workspace_upload_finish') { if (u.offset !== u.size_bytes) fail('UPLOAD_INCOMPLETE','Upload has not reached its expected size.'); const b=await readRegular(inputPath(c,uid),c.maxFile); return publish(c,wid,w,uid,u,b,options); }

@@ -374,3 +374,29 @@ test('cancel during final publication guard removes pending bytes without publis
   const status=await call('workspace_status',{workspace_id});assert.equal(status.artifacts.length,0);const {readdir}=await import('node:fs/promises');assert.deepEqual(await readdir(path.join(root,'published',workspace_id)),[]);
  }finally{delete process.env.BAMBU_ARTIFACT_DIR;delete process.env.BAMBU_ARTIFACT_GROUP_GID;await chmod(root,0o700);await rm(root,{recursive:true,force:true});}
 });
+
+test('under lab-app an upload uses a platform link and only accepts requests made through it', async () => {
+  const { PassThrough }=await import('node:stream'); const {createServer}=await import('node:http'); const {handleWorkspaceArtifactUpload}=await import('../dist/workspace-artifacts.js');
+  const made=[], revoked=[];
+  const labApp=createServer((req,res)=>{ let body=''; req.on('data',d=>body+=d); req.on('end',()=>{
+    assert.equal(req.headers.authorization,'Bearer fixture-token');
+    if (req.method==='POST' && req.url==='/links') { const asked=JSON.parse(body); made.push(asked); res.writeHead(200,{'content-type':'application/json'}); res.end(JSON.stringify({id:`link-${made.length}`,url:`https://printer.example.test${asked.path}?sig=x`})); }
+    else if (req.method==='DELETE') { revoked.push(req.url); res.writeHead(204); res.end(); }
+    else { res.writeHead(404); res.end(); } }); });
+  await new Promise(r=>labApp.listen(0,'127.0.0.1',r));
+  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),'artifact-labapp-upload-'));
+  Object.assign(process.env,{BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid()),LABAPP_URL:`http://127.0.0.1:${labApp.address().port}`,LABAPP_TOKEN:'fixture-token'});
+  const put=async (pathname,headers,bytes)=>{ const request=new PassThrough(); request.method='PUT'; request.url=pathname; request.headers={'content-length':String(bytes.length),...headers}; const response={status:0,writeHead(status){this.status=status;},end(){}}; const pending=handleWorkspaceArtifactUpload(request,response); request.end(bytes); assert.equal(await pending,true); return response.status; };
+  try {
+    const workspace_id=(await call('workspace_create',{})).workspace_id, bytes=Buffer.from('raw client bytes'), sha256=createHash('sha256').update(bytes).digest('hex');
+    const ticket=await call('workspace_upload_begin_https',{workspace_id,filename:'fixture.3mf',size_bytes:bytes.length,sha256});
+    assert.equal(made.length,1); assert.equal(made[0].link,'upload'); assert.match(made[0].path,/^\/upload\/[A-Za-z0-9_-]{43}$/);
+    assert.equal(ticket.upload_url,`https://printer.example.test${made[0].path}?sig=x`);
+    assert.equal(await put(made[0].path,{},bytes),404);
+    assert.equal(await put(made[0].path,{'x-auth-link':'other'},bytes),404);
+    assert.equal(await put(made[0].path,{'x-auth-link':'upload'},bytes),204);
+    assert.equal((await call('workspace_upload_finish',{workspace_id,upload_id:ticket.upload_id})).sha256,sha256);
+    const second=await call('workspace_upload_begin_https',{workspace_id,filename:'other.3mf',size_bytes:1,sha256:'0'.repeat(64)});
+    await call('workspace_upload_abort',{workspace_id,upload_id:second.upload_id}); assert.deepEqual(revoked,['/links/link-2']);
+  } finally { for(const key of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN'])delete process.env[key]; labApp.close(); await rm(root,{recursive:true,force:true}); }
+});

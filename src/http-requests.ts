@@ -22,7 +22,7 @@ async function readBody(req: IncomingMessage, maximum: number): Promise<unknown>
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('invalid json'), {status:400}); }
 }
 /** Stateless wire tickets hold compatibility metadata; only in-flight exchanges occupy memory. */
-type HttpOptions = HttpSessionOptions & { serverInfo?: {name:string;version:string}; instructions?: string; shutdownWaitMs?: number; modernPendingTimeoutMs?: number; abortGraceMs?: number; onUnsettled?: () => void };
+type HttpOptions = HttpSessionOptions & { platformAuth?: boolean; platformUsers?: Set<string>; serverInfo?: {name:string;version:string}; instructions?: string; shutdownWaitMs?: number; modernPendingTimeoutMs?: number; abortGraceMs?: number; onUnsettled?: () => void };
 export class HttpRequests {
   readonly httpServer = createServer((req,res) => { void this.handle(req,res); });
   private readonly secret = randomBytes(32);
@@ -34,11 +34,14 @@ export class HttpRequests {
   private pending = 0; private httpRequests = 0; private controls = 0; private denials = 0; private closing = false;
   constructor(private readonly options: HttpOptions, private readonly factory: () => Server) {
     const loopback = ['127.0.0.1','localhost','::1'].includes(options.host);
-    if (!loopback && !options.bearerToken) throw new Error('Non-loopback HTTP requires an explicit bearer token.');
-    if (!loopback && !isIP(options.host) && !options.allowedHosts?.size) throw new Error('Non-loopback HTTP hostname binding requires MCP_HTTP_ALLOWED_HOSTS.');
-    if (['0.0.0.0','::'].includes(options.host) && !options.allowedHosts?.size) throw new Error('Wildcard HTTP binding requires MCP_HTTP_ALLOWED_HOSTS.');
+    if (options.platformAuth && options.bearerToken) throw new Error('Configure either platform sign-in or an HTTP bearer token, not both.');
+    if (!loopback && !options.bearerToken && !options.platformAuth) throw new Error('Non-loopback HTTP requires an explicit bearer token.');
+    // Behind a signing-in platform the public Host is the platform's, so a Host
+    // allowlist is optional there; X-Auth-User is what admits a caller.
+    if (!options.platformAuth && !loopback && !isIP(options.host) && !options.allowedHosts?.size) throw new Error('Non-loopback HTTP hostname binding requires MCP_HTTP_ALLOWED_HOSTS.');
+    if (!options.platformAuth && ['0.0.0.0','::'].includes(options.host) && !options.allowedHosts?.size) throw new Error('Wildcard HTTP binding requires MCP_HTTP_ALLOWED_HOSTS.');
     this.modern=createModernHttpAdapter({createProtocolServer:factory,createOperation:operation=>this.createOperation(operation),pendingTimeoutMs:options.modernPendingTimeoutMs,reserveOperation:()=>this.reserveOperation(),serverInfo:options.serverInfo,instructions:options.instructions});
-    this.modernNode=toNodeHandler({fetch:(request,opts)=>this.modern.fetch(request,{...opts,authInfo:{token:'',clientId:options.bearerToken ? 'bearer-operator' : 'loopback-anonymous',scopes:[]}})});
+    this.modernNode=toNodeHandler({fetch:(request,opts)=>this.modern.fetch(request,{...opts,authInfo:{token:'',clientId:options.bearerToken ? 'bearer-operator' : options.platformAuth ? 'platform-operator' : 'loopback-anonymous',scopes:[]}})});
     this.httpServer.requestTimeout=30_000; this.httpServer.headersTimeout=15_000;
   }
   private createOperation(options: ActiveOperationOptions): ActiveOperation {
@@ -63,9 +66,15 @@ export class HttpRequests {
   }
   private validHost(host: string | undefined) {
     if (!host) return false; if (this.options.allowedHosts?.size) return this.options.allowedHosts.has(host);
+    if (this.options.platformAuth) return true;
     const addr=this.httpServer.address(); const port=addr && typeof addr !== 'string' ? addr.port : this.options.port;
     const names=['127.0.0.1','localhost','::1'].includes(this.options.host) ? ['127.0.0.1','localhost','[::1]'] : [isIP(this.options.host)===6 ? `[${this.options.host}]` : this.options.host];
     return names.some(n => host===`${n}:${port}` || (port===80 && host===n));
+  }
+  private platformUser(req: IncomingMessage): boolean {
+    const user=req.headers['x-auth-user'];
+    if (typeof user!=='string' || !user.trim()) return false;
+    return !this.options.platformUsers?.size || this.options.platformUsers.has(user.trim().toLowerCase());
   }
   private denied(res: ServerResponse, status: number, message: string) { this.denials++; reject(res,status,message); }
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -74,12 +83,15 @@ export class HttpRequests {
       if (!this.validHost(req.headers.host)) return this.denied(res,403,'Forbidden host');
       const origin=req.headers.origin; if (origin !== undefined && !this.options.allowedOrigins.has(origin)) return this.denied(res,403,'Forbidden origin');
       const requestPath = new URL(req.url ?? '/', 'http://localhost').pathname;
-      if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`)) return this.denied(res,404,'Not found');
+      if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`) && !(process.env.LABAPP_URL && requestPath.startsWith('/upload/'))) return this.denied(res,404,'Not found');
       if (req.method==='OPTIONS') { if (origin) { res.setHeader('Access-Control-Allow-Origin',origin); res.setHeader('Vary','Origin'); } res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID'); res.writeHead(204); res.end(); return; }
       if (this.options.bearerToken) { const a=Buffer.from(req.headers.authorization ?? ''); const b=Buffer.from(`Bearer ${this.options.bearerToken}`); if (a.length!==b.length || !timingSafeEqual(a,b)) { res.setHeader('WWW-Authenticate','Bearer'); return this.denied(res,401,'Unauthorized'); } }
       // The public gateway authenticates this capability route and injects the
       // backend bearer. It is deliberately a raw upload, not an MCP JSON call.
+      // A one-use upload capability is its own credential, so the platform serves
+      // it as an open path; every other request must carry the platform's user.
       if (await handleWorkspaceArtifactUpload(req,res)) return;
+      if (this.options.platformAuth && !this.platformUser(req)) return this.denied(res,401,'Unauthorized');
       if (origin) { res.setHeader('Access-Control-Allow-Origin',origin); res.setHeader('Vary','Origin'); }
       res.setHeader('Access-Control-Expose-Headers','Mcp-Session-Id, MCP-Protocol-Version');
       if (req.method!=='POST') { res.setHeader('Allow','POST, OPTIONS'); return this.denied(res,405,'Method not allowed'); }

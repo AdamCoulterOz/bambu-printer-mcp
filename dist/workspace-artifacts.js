@@ -55,7 +55,16 @@ function config() {
         if (uploadBase.protocol !== 'https:' || uploadBase.username || uploadBase.password || uploadBase.search || uploadBase.hash || (uploadBase.port && uploadBase.port !== '443') || uploadBase.pathname.endsWith('/'))
             return fail('INVALID_CONFIGURATION', 'Artifact upload base URL must be a bare HTTPS route without a trailing slash.');
     }
-    const c = { root: path.resolve(root), outbox: outbox && path.resolve(outbox), uploadBase, gid: group === undefined ? undefined : Number(group), maxFile: num('BAMBU_ARTIFACT_MAX_FILE_BYTES', 128 * 1024 ** 2, 1024 ** 3), maxTotal: num('BAMBU_ARTIFACT_MAX_TOTAL_BYTES', 2 * 1024 ** 3, 64 * 1024 ** 3), slots: num('BAMBU_ARTIFACT_MAX_SLOTS', 512, 4096), workspaces: num('BAMBU_ARTIFACT_MAX_WORKSPACES', 128, 1024), idle: num('BAMBU_ARTIFACT_UPLOAD_IDLE_SECONDS', 3600, 86400) * 1000, hard: num('BAMBU_ARTIFACT_UPLOAD_HARD_SECONDS', 14400, 604800) * 1000 };
+    // Under lab-app, upload links come from the platform (LABAPP_URL, LABAPP_TOKEN):
+    // it serves /upload/<ticket> only through a one-use link it checks itself.
+    let links;
+    if (process.env.LABAPP_URL || process.env.LABAPP_TOKEN) {
+        const url = process.env.LABAPP_URL ?? '', token = (process.env.LABAPP_TOKEN ?? '').trim();
+        if (!/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(url) || !token || /\s/.test(token))
+            return fail('INVALID_CONFIGURATION', 'LABAPP_URL and LABAPP_TOKEN must be set together.');
+        links = { url: url.replace(/\/+$/, ''), token };
+    }
+    const c = { root: path.resolve(root), outbox: outbox && path.resolve(outbox), uploadBase, links, gid: group === undefined ? undefined : Number(group), maxFile: num('BAMBU_ARTIFACT_MAX_FILE_BYTES', 128 * 1024 ** 2, 1024 ** 3), maxTotal: num('BAMBU_ARTIFACT_MAX_TOTAL_BYTES', 2 * 1024 ** 3, 64 * 1024 ** 3), slots: num('BAMBU_ARTIFACT_MAX_SLOTS', 512, 4096), workspaces: num('BAMBU_ARTIFACT_MAX_WORKSPACES', 128, 1024), idle: num('BAMBU_ARTIFACT_UPLOAD_IDLE_SECONDS', 3600, 86400) * 1000, hard: num('BAMBU_ARTIFACT_UPLOAD_HARD_SECONDS', 14400, 604800) * 1000 };
     if (c.idle > c.hard)
         return fail('INVALID_CONFIGURATION', 'Upload idle lease exceeds hard lease.');
     return c;
@@ -628,8 +637,24 @@ function describeProperties(properties) {
 export const workspaceArtifactTools = specs.map(([name, description, properties, required]) => ({ name, description, inputSchema: { type: 'object', properties: describeProperties(properties), required, additionalProperties: false }, ...(name === 'workspace_import_file' ? { _meta: { 'openai/fileParams': ['file'] } } : {}) }));
 /** The public route is fixed by deployment configuration, never by Host input. */
 export function workspaceArtifactUploadPath() {
-    const base = config().uploadBase;
-    return base ? `${base.pathname}/workspace-uploads/` : undefined;
+    return uploadPrefix(config());
+}
+function uploadPrefix(c) {
+    if (c.links)
+        return '/upload/';
+    return c.uploadBase ? `${c.uploadBase.pathname}/workspace-uploads/` : undefined;
+}
+const LINK_SECONDS = 15 * 60;
+async function labAppLink(c, method, suffix, body) {
+    const response = await fetch(`${c.links.url}/links${suffix}`, { method, redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { authorization: `Bearer ${c.links.token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    if (!response.ok)
+        fail('FEATURE_UNAVAILABLE', `lab-app refused the upload link (HTTP ${response.status}).`);
+    return method === 'POST' ? response.json() : undefined;
+}
+async function revokeLink(c, entry) {
+    if (c.links && entry?.link_id)
+        await labAppLink(c, 'DELETE', `/${encodeURIComponent(entry.link_id)}`).catch(() => { });
 }
 /**
  * Consume one opaque upload capability and stream raw bytes into its already
@@ -644,13 +669,18 @@ export async function handleWorkspaceArtifactUpload(req, res) {
     catch {
         return false;
     }
-    const prefix = c.uploadBase ? `${c.uploadBase.pathname}/workspace-uploads/` : undefined;
+    const prefix = uploadPrefix(c);
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
     if (!prefix || !pathname.startsWith(prefix))
         return false;
     const ticket = pathname.slice(prefix.length);
     const reject = (status) => { res.writeHead(status, { 'Cache-Control': 'no-store' }); res.end(); };
     if (req.method !== 'PUT' || !validId(ticket) || pathname !== `${prefix}${ticket}`) {
+        reject(404);
+        return true;
+    }
+    // lab-app sets X-Auth-Link only on requests made through a link it issued.
+    if (c.links && req.headers['x-auth-link'] !== 'upload') {
         reject(404);
         return true;
     }
@@ -838,13 +868,20 @@ export async function handleWorkspaceArtifactTool(name, args, options = {}) {
                 return { version: 1, workspace_id: wid, upload_id: uid, offset: 0, size_bytes: size, sha256: a.sha256, filename: fn };
             }
             if (name === 'workspace_upload_begin_https') {
-                const fn = filename(a.filename), size = integer(a.size_bytes, 0, c.maxFile), uploadUrl = c.uploadBase?.toString();
+                const fn = filename(a.filename), size = integer(a.size_bytes, 0, c.maxFile), uploadUrl = c.links ? 'lab-app' : c.uploadBase?.toString();
                 if (!hashOk(a.sha256))
                     fail('INVALID_ARGUMENT', 'Invalid SHA-256.');
                 if (!uploadUrl)
-                    fail('FEATURE_UNAVAILABLE', 'Raw HTTPS upload is not configured.', 'Configure BAMBU_ARTIFACT_UPLOAD_BASE_URL and its gateway route.');
+                    fail('FEATURE_UNAVAILABLE', 'Raw HTTPS upload is not configured.', 'Configure BAMBU_ARTIFACT_UPLOAD_BASE_URL and its gateway route, or LABAPP_URL and LABAPP_TOKEN.');
                 quota(s, c, size);
-                const uid = id(), ticket = id(), now = Date.now(), expires = now + 15 * 60 * 1000;
+                const uid = id(), ticket = id(), now = Date.now(), expires = now + LINK_SECONDS * 1000;
+                let link;
+                if (c.links) {
+                    const made = await labAppLink(c, 'POST', '', { link: 'upload', path: `/upload/${ticket}` });
+                    if (typeof made?.url !== 'string' || !/^https:\/\//.test(made.url))
+                        fail('FEATURE_UNAVAILABLE', 'lab-app returned no upload link.');
+                    link = { url: made.url, ...(typeof made.id === 'string' ? { id: made.id } : {}) };
+                }
                 const h = await fs.open(inputPath(c, uid), 'wx', 0o600);
                 try {
                     await h.sync();
@@ -853,8 +890,8 @@ export async function handleWorkspaceArtifactTool(name, args, options = {}) {
                     await h.close();
                 }
                 await syncDir(path.join(c.root, 'private', 'incoming'));
-                w.uploads[uid] = { filename: fn, size_bytes: size, sha256: a.sha256, offset: 0, created: now, updated: now, kind: 'http', ticket_hash: ticketHash(ticket), ticket_expires: expires };
-                return { version: 1, workspace_id: wid, upload_id: uid, upload_url: `${uploadUrl}/workspace-uploads/${ticket}`, method: 'PUT', size_bytes: size, sha256: a.sha256, expires_at: new Date(expires).toISOString() };
+                w.uploads[uid] = { filename: fn, size_bytes: size, sha256: a.sha256, offset: 0, created: now, updated: now, kind: 'http', ticket_hash: ticketHash(ticket), ticket_expires: expires, ...(link?.id ? { link_id: link.id } : {}) };
+                return { version: 1, workspace_id: wid, upload_id: uid, upload_url: link ? link.url : `${uploadUrl}/workspace-uploads/${ticket}`, method: 'PUT', size_bytes: size, sha256: a.sha256, expires_at: new Date(expires).toISOString() };
             }
             if (name.startsWith('workspace_upload_')) {
                 const uid = getId(a.upload_id, 'upload');
@@ -864,6 +901,7 @@ export async function handleWorkspaceArtifactTool(name, args, options = {}) {
                 if (u.kind === 'http-streaming')
                     return fail('UPLOAD_IN_PROGRESS', 'HTTPS upload is still receiving bytes.', 'Cancel the client PUT, wait for it to settle, then inspect workspace status before aborting.');
                 if (name === 'workspace_upload_abort') {
+                    await revokeLink(c, u);
                     delete w.uploads[uid];
                     await saveLedger(c, s);
                     await fs.rm(inputPath(c, uid), { force: true });

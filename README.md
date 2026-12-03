@@ -238,6 +238,7 @@ Set `MCP_TRANSPORT=streamable-http` to serve multiple clients through one printe
 | `MCP_HTTP_JSON_RESPONSE` | Defaults to `true` and prefers JSON for initialization and discovery. Interactive requests can still use SSE for confirmations. |
 | `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, `MCP_HTTP_PATH` | Address and path, defaulting to `127.0.0.1`, `3000`, and `/mcp`. |
 | `MCP_HTTP_BEARER_TOKEN_FILE` | Private owner-only bearer token file. Alternatively use `MCP_HTTP_BEARER_TOKEN`, not both. |
+| `MCP_HTTP_PLATFORM_AUTH`, `MCP_HTTP_PLATFORM_USERS` | `1` when a platform in front signs callers in and sends `X-Auth-User`: no bearer token or Host allowlist is needed, and only requests carrying that header (from the listed users, when set) get in. Use it only when nothing but the platform can reach the server. |
 | `MCP_HTTP_ALLOWED_HOSTS`, `MCP_HTTP_ALLOWED_ORIGINS` | Optional comma-separated allowlists. Non-loopback HTTP requires bearer authentication and separate TLS protection; hostname and wildcard binds require an explicit Host allowlist. |
 
 Modern HTTP clients use the native MCP path. Legacy clients receive signed client-held compatibility metadata; restarting the service invalidates it. `GET` and `DELETE` return 405 (`Allow: POST, OPTIONS`), so DELETE does not revoke that metadata. The relay can reinitialize and retry discovery or ping after a confirmed expired ticket; it never automatically retries a tool call. If a request outcome is uncertain, check the printer or job state before any manual retry.
