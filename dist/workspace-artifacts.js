@@ -108,10 +108,19 @@ async function ownedDirectory(p, mode) {
         await syncDir(p);
     }
 }
+// The artifact root is our own folder that only we can write, or a
+// platform-managed shared folder (lab-app): setgid 2770 for its share group,
+// owned by us or root, never writable by others. Everything below it is ours.
+function platformSharedOrOwned(st) {
+    const mode = st.mode & 0o7777, own = st.uid === process.getuid?.();
+    if (own && !(mode & 0o022))
+        return true;
+    return mode === 0o2770 && (own || st.uid === 0);
+}
 async function init(c) {
     await noLinks(c.root);
     const rootStat = await fs.stat(c.root);
-    if (!rootStat.isDirectory() || rootStat.uid !== process.getuid?.() || (rootStat.mode & 0o022))
+    if (!rootStat.isDirectory() || !platformSharedOrOwned(rootStat))
         fail('UNSAFE_STORAGE', 'Artifact root ownership or permissions are invalid.');
     await ownedDirectory(path.join(c.root, 'private'), 0o700);
     await ownedDirectory(path.join(c.root, 'private', 'incoming'), 0o700);
@@ -411,7 +420,10 @@ async function readRegular(p, max) {
 }
 async function readExport(c, wid, eid) {
     const helper = fileURLToPath(new URL('../scripts/artifact-store-lock.py', import.meta.url));
-    const gid = (await fs.stat(path.join(c.root, 'published'))).gid;
+    // A setgid outbox carries its own group (each lab-app share has one);
+    // otherwise the outbox shares the published directory's group.
+    const outboxStat = await fs.stat(c.outbox);
+    const gid = outboxStat.mode & 0o2000 ? outboxStat.gid : (await fs.stat(path.join(c.root, 'published'))).gid;
     const child = spawn('python3', [helper, 'read-export', c.outbox, wid, eid, String(c.maxFile), String(gid)], { stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks = [];
     let size = 0;
