@@ -375,30 +375,41 @@ test('cancel during final publication guard removes pending bytes without publis
  }finally{delete process.env.BAMBU_ARTIFACT_DIR;delete process.env.BAMBU_ARTIFACT_GROUP_GID;await chmod(root,0o700);await rm(root,{recursive:true,force:true});}
 });
 
-test('under lab-app an upload uses a platform link and only accepts requests made through it', async () => {
-  const { PassThrough }=await import('node:stream'); const {createServer}=await import('node:http'); const {handleWorkspaceArtifactUpload}=await import('../dist/workspace-artifacts.js');
+test('under lab-app an upload uses a platform link and is taken in only through its callback', async () => {
+  const { PassThrough }=await import('node:stream'); const {createServer}=await import('node:http'); const {mkdir,writeFile,stat}=await import('node:fs/promises');
+  const {handleLabAppUploadCallback,handleWorkspaceArtifactUpload}=await import('../dist/workspace-artifacts.js');
   const made=[], revoked=[];
   const labApp=createServer((req,res)=>{ let body=''; req.on('data',d=>body+=d); req.on('end',()=>{
     assert.equal(req.headers.authorization,'Bearer fixture-token');
-    if (req.method==='POST' && req.url==='/links') { const asked=JSON.parse(body); made.push(asked); res.writeHead(200,{'content-type':'application/json'}); res.end(JSON.stringify({id:`link-${made.length}`,url:`https://printer.example.test${asked.path}?sig=x`})); }
+    if (req.method==='POST' && req.url==='/uploads') { const asked=JSON.parse(body); made.push(asked); res.writeHead(200,{'content-type':'application/json'}); res.end(JSON.stringify({id:`up-${made.length}`,url:`https://lab-app.example.test/uploads/up-${made.length}`,expires_at:'2030-01-01T00:00:00Z',send_with:`curl -fsS -X PUT --data-binary @<file> https://lab-app.example.test/uploads/up-${made.length}`})); }
     else if (req.method==='DELETE') { revoked.push(req.url); res.writeHead(204); res.end(); }
     else { res.writeHead(404); res.end(); } }); });
   await new Promise(r=>labApp.listen(0,'127.0.0.1',r));
-  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),'artifact-labapp-upload-'));
-  Object.assign(process.env,{BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid()),LABAPP_URL:`http://127.0.0.1:${labApp.address().port}`,LABAPP_TOKEN:'fixture-token'});
-  const put=async (pathname,headers,bytes)=>{ const request=new PassThrough(); request.method='PUT'; request.url=pathname; request.headers={'content-length':String(bytes.length),...headers}; const response={status:0,writeHead(status){this.status=status;},end(){}}; const pending=handleWorkspaceArtifactUpload(request,response); request.end(bytes); assert.equal(await pending,true); return response.status; };
+  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),'artifact-labapp-upload-')), store=path.join(root,'store'), incoming=path.join(root,'incoming');
+  await mkdir(store,{mode:0o700}); await mkdir(incoming);
+  Object.assign(process.env,{BAMBU_ARTIFACT_DIR:store,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid()),LABAPP_URL:`http://127.0.0.1:${labApp.address().port}`,LABAPP_TOKEN:'fixture-token',BAMBU_UPLOAD_INCOMING_DIR:incoming});
+  const hook=async (body,{auth='Bearer fixture-token',url='/hooks/model'}={})=>{ const request=new PassThrough(); request.method='POST'; request.url=url; request.headers={authorization:auth,'content-type':'application/json'}; const response={status:0,body:'',writeHead(status){this.status=status;},end(b){this.body=b??'';}}; const pending=handleLabAppUploadCallback(request,response); request.end(JSON.stringify(body)); const handled=await pending; return {handled,status:response.status,reply:response.body?JSON.parse(response.body):undefined}; };
   try {
     const workspace_id=(await call('workspace_create',{})).workspace_id, bytes=Buffer.from('raw client bytes'), sha256=createHash('sha256').update(bytes).digest('hex');
     const ticket=await call('workspace_upload_begin_https',{workspace_id,filename:'fixture.3mf',size_bytes:bytes.length,sha256});
-    assert.equal(made.length,1); assert.equal(made[0].link,'upload'); assert.match(made[0].path,/^\/upload\/[A-Za-z0-9_-]{43}$/);
-    assert.equal(ticket.upload_url,`https://printer.example.test${made[0].path}?sig=x`);
-    assert.equal(await put(made[0].path,{},bytes),404);
-    assert.equal(await put(made[0].path,{'x-auth-link':'other'},bytes),404);
-    assert.equal(await put(made[0].path,{'x-auth-link':'upload'},bytes),204);
+    assert.deepEqual(made[0],{upload:'model',params:{workspace:workspace_id,upload:ticket.upload_id},filename:'fixture.3mf',ttl:900});
+    assert.equal(ticket.upload_url,'https://lab-app.example.test/uploads/up-1'); assert.match(ticket.send_with,/^curl /); assert.equal(ticket.expires_at,'2030-01-01T00:00:00Z');
+    // The old raw route no longer takes lab-app uploads.
+    const request=new PassThrough(); request.method='PUT'; request.url='/upload/x'; request.headers={}; assert.equal(await handleWorkspaceArtifactUpload(request,{}),false);
+    const saved=path.join(incoming,'fixture.3mf'); await writeFile(saved,bytes);
+    const info={upload:'model',id:'up-1',params:{workspace:workspace_id,upload:ticket.upload_id},filename:'fixture.3mf',size:bytes.length,sha256,path:saved};
+    assert.equal((await hook(info,{url:'/other'})).handled,false);
+    assert.equal((await hook(info,{auth:'Bearer wrong-token'})).status,401);
+    assert.equal((await hook({...info,path:path.join(root,'fixture.3mf')})).status,422);
+    assert.equal((await hook({...info,sha256:'0'.repeat(64)})).status,422);
+    await assert.rejects(call('workspace_upload_finish',{workspace_id,upload_id:ticket.upload_id}),{code:'UPLOAD_INCOMPLETE'});
+    const ok=await hook(info); assert.equal(ok.status,200); assert.equal(ok.reply.upload_id,ticket.upload_id);
+    await assert.rejects(stat(saved),{code:'ENOENT'});
+    assert.equal((await hook(info)).status,422, 'a second callback for the same upload is refused');
     assert.equal((await call('workspace_upload_finish',{workspace_id,upload_id:ticket.upload_id})).sha256,sha256);
     const second=await call('workspace_upload_begin_https',{workspace_id,filename:'other.3mf',size_bytes:1,sha256:'0'.repeat(64)});
-    await call('workspace_upload_abort',{workspace_id,upload_id:second.upload_id}); assert.deepEqual(revoked,['/links/link-2']);
-  } finally { for(const key of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN'])delete process.env[key]; labApp.close(); await rm(root,{recursive:true,force:true}); }
+    await call('workspace_upload_abort',{workspace_id,upload_id:second.upload_id}); assert.deepEqual(revoked,['/uploads/up-2']);
+  } finally { for(const key of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN','BAMBU_UPLOAD_INCOMING_DIR'])delete process.env[key]; labApp.close(); await rm(root,{recursive:true,force:true}); }
 });
 
 test('on lab-app shares the store and outbox roots are setgid 2770 folders with their own groups', async () => {
