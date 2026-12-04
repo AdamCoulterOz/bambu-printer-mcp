@@ -1024,7 +1024,7 @@ export async function handleWorkspaceArtifactTool(name, args, options = {}) {
                     await syncDir(path.join(c.root, 'private', 'incoming'));
                     w.uploads[uid] = { filename: fn, size_bytes: size, sha256: a.sha256, offset: 0, created: now, updated: now, kind: 'http', link_id: made.id };
                     const expires = typeof made.expires_at === 'string' ? made.expires_at : typeof made.expires_at === 'number' ? new Date(made.expires_at * 1000).toISOString() : new Date(now + LINK_SECONDS * 1000).toISOString();
-                    return { version: 1, workspace_id: wid, upload_id: uid, upload_url: made.url, method: 'PUT', send_with: typeof made.send_with === 'string' ? made.send_with : `curl -fsS -X PUT --data-binary @${fn} '${made.url}'`, size_bytes: size, sha256: a.sha256, expires_at: expires, next_action: 'Send the file with send_with, then call workspace_upload_finish with upload_id.' };
+                    return { version: 1, workspace_id: wid, upload_id: uid, upload_url: made.url, method: 'PUT', send_with: typeof made.send_with === 'string' ? made.send_with : `curl -fsS -X PUT --data-binary @<file> '${made.url.replace(/'/g, "'\\''")}'`, size_bytes: size, sha256: a.sha256, expires_at: expires, next_action: 'Send the file with send_with, then call workspace_upload_finish with upload_id.' };
                 }
                 const ticket = id(), expires = now + LINK_SECONDS * 1000;
                 const h = await fs.open(inputPath(c, uid), 'wx', 0o600);

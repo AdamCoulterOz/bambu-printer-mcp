@@ -381,7 +381,7 @@ test('under lab-app an upload uses a platform link and is taken in only through 
   const made=[], revoked=[];
   const labApp=createServer((req,res)=>{ let body=''; req.on('data',d=>body+=d); req.on('end',()=>{
     assert.equal(req.headers.authorization,'Bearer fixture-token');
-    if (req.method==='POST' && req.url==='/uploads') { const asked=JSON.parse(body); made.push(asked); res.writeHead(200,{'content-type':'application/json'}); res.end(JSON.stringify({id:`up-${made.length}`,url:`https://lab-app.example.test/uploads/up-${made.length}`,expires_at:'2030-01-01T00:00:00Z',send_with:`curl -fsS -X PUT --data-binary @<file> https://lab-app.example.test/uploads/up-${made.length}`})); }
+    if (req.method==='POST' && req.url==='/uploads') { const asked=JSON.parse(body); made.push(asked); res.writeHead(200,{'content-type':'application/json'}); res.end(JSON.stringify({id:`up-${made.length}`,url:`https://lab-app.example.test/uploads/up-${made.length}`,expires_at:'2030-01-01T00:00:00Z',...(made.length===1?{send_with:`curl -fsS -X PUT --data-binary @<file> https://lab-app.example.test/uploads/up-${made.length}`}:{})})); }
     else if (req.method==='DELETE') { revoked.push(req.url); res.writeHead(204); res.end(); }
     else { res.writeHead(404); res.end(); } }); });
   await new Promise(r=>labApp.listen(0,'127.0.0.1',r));
@@ -407,7 +407,8 @@ test('under lab-app an upload uses a platform link and is taken in only through 
     await assert.rejects(stat(saved),{code:'ENOENT'});
     assert.equal((await hook(info)).status,422, 'a second callback for the same upload is refused');
     assert.equal((await call('workspace_upload_finish',{workspace_id,upload_id:ticket.upload_id})).sha256,sha256);
-    const second=await call('workspace_upload_begin_https',{workspace_id,filename:'other.3mf',size_bytes:1,sha256:'0'.repeat(64)});
+    const second=await call('workspace_upload_begin_https',{workspace_id,filename:'$(touch x) part.3mf',size_bytes:1,sha256:'0'.repeat(64)});
+    assert.equal(second.send_with,"curl -fsS -X PUT --data-binary @<file> 'https://lab-app.example.test/uploads/up-2'",'the fallback command never carries the filename');
     await call('workspace_upload_abort',{workspace_id,upload_id:second.upload_id}); assert.deepEqual(revoked,['/uploads/up-2']);
   } finally { for(const key of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN','BAMBU_UPLOAD_INCOMING_DIR'])delete process.env[key]; labApp.close(); await rm(root,{recursive:true,force:true}); }
 });
