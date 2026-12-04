@@ -146,6 +146,9 @@ export class HttpRequests {
                 res.end();
                 return;
             }
+            // lab-app's upload callback carries LABAPP_TOKEN, not the MCP credential.
+            if (await handleLabAppUploadCallback(req, res))
+                return;
             if (this.options.bearerToken) {
                 const a = Buffer.from(req.headers.authorization ?? '');
                 const b = Buffer.from(`Bearer ${this.options.bearerToken}`);
@@ -156,11 +159,9 @@ export class HttpRequests {
             }
             // The public gateway authenticates this capability route and injects the
             // backend bearer. It is deliberately a raw upload, not an MCP JSON call.
-            // A one-use upload capability is its own credential, and lab-app's upload
-            // callback carries LABAPP_TOKEN; every other request must carry the platform's user.
+            // A one-use upload capability is its own credential, so the platform serves
+            // it as an open path; every other request must carry the platform's user.
             if (await handleWorkspaceArtifactUpload(req, res))
-                return;
-            if (await handleLabAppUploadCallback(req, res))
                 return;
             if (this.options.platformAuth && !this.platformUser(req))
                 return this.denied(res, 401, 'Unauthorized');

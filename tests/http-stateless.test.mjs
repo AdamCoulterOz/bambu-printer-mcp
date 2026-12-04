@@ -80,3 +80,16 @@ test('platform sign-in admits only requests carrying an allowed X-Auth-User',asy
   const ok=await fetch(url,{method:'POST',headers:{...base,'x-auth-user':'Adam'},body:JSON.stringify(init)}); assert.equal(ok.status,200); assert.ok(ok.headers.get('mcp-session-id')); await ok.text();
  }finally{await f.runtime.close();}
 });
+
+test('lab-app upload callback is heard on its own token when an MCP bearer token is also set',async()=>{
+  const {mkdtemp,rm,realpath}=await import('node:fs/promises'); const os=await import('node:os'); const path=await import('node:path');
+  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),'callback-bearer-'));
+  Object.assign(process.env,{BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid()),LABAPP_URL:'http://127.0.0.1:9',LABAPP_TOKEN:'labapp-fixture',BAMBU_UPLOAD_INCOMING_DIR:path.join(root,'incoming')});
+  const f=await fixture();
+  try {
+    const hook=new URL('/hooks/model',f.url);
+    const send=auth=>fetch(hook,{method:'POST',headers:{authorization:auth,'content-type':'application/json'},body:JSON.stringify({params:{}})});
+    assert.equal((await send('Bearer fixture-only')).status,401,'the MCP token is not the callback credential');
+    assert.equal((await send('Bearer labapp-fixture')).status,422,'the lab-app token reaches the callback, which refuses an unknown upload');
+  } finally { await f.runtime.close(); for (const k of ['BAMBU_ARTIFACT_DIR','BAMBU_ARTIFACT_GROUP_GID','LABAPP_URL','LABAPP_TOKEN','BAMBU_UPLOAD_INCOMING_DIR']) delete process.env[k]; await rm(root,{recursive:true,force:true}); }
+});
