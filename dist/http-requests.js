@@ -7,7 +7,7 @@ import { ActiveOperation } from './http-operation.js';
 import { createModernHttpAdapter } from './http-modern.js';
 import { isLegacyRequest } from '@modelcontextprotocol/server';
 import { toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import { handleWorkspaceArtifactUpload } from './workspace-artifacts.js';
+import { handleWorkspaceArtifactUpload, handleLabAppUploadCallback, LABAPP_UPLOAD_CALLBACK } from './workspace-artifacts.js';
 const key = (nonce, id) => `${nonce}:${typeof id}:${String(id)}`;
 const reject = (res, code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); res.end(message); };
 async function readBody(req, maximum) {
@@ -133,7 +133,7 @@ export class HttpRequests {
             if (origin !== undefined && !this.options.allowedOrigins.has(origin))
                 return this.denied(res, 403, 'Forbidden origin');
             const requestPath = new URL(req.url ?? '/', 'http://localhost').pathname;
-            if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`) && !(process.env.LABAPP_URL && requestPath.startsWith('/upload/')))
+            if (requestPath !== this.options.path && !requestPath.startsWith(`${this.options.path}/workspace-uploads/`) && !(process.env.LABAPP_URL && requestPath === LABAPP_UPLOAD_CALLBACK))
                 return this.denied(res, 404, 'Not found');
             if (req.method === 'OPTIONS') {
                 if (origin) {
@@ -146,6 +146,9 @@ export class HttpRequests {
                 res.end();
                 return;
             }
+            // lab-app's upload callback carries LABAPP_TOKEN, not the MCP credential.
+            if (await handleLabAppUploadCallback(req, res))
+                return;
             if (this.options.bearerToken) {
                 const a = Buffer.from(req.headers.authorization ?? '');
                 const b = Buffer.from(`Bearer ${this.options.bearerToken}`);
