@@ -35,14 +35,17 @@ Local uses the printer host and LAN access code; optional BAMBU_SIGNED_LOCAL_TLS
     ["controls", "Controls and maintenance", `pause_print, resume_print, cancel_print and skip_objects operate on jobs; set_print_speed, set_airduct_mode, set_temperature, set_fan_speed, set_light and set_ams_drying adjust settings; reread_ams_rfid refreshes filament metadata. delete_printer_file removes a file; clear_hms_errors clears errors and has specific human-confirmation and recheck requirements. x2d_native_control covers only its explicitly supported X2D settings; arbitrary native or raw commands are unsupported. bambu_network_call is limited to the six read-only methods bridge.handshake, net.is_user_login, net.get_user_id, net.get_user_name, net.get_user_avatar and net.get_user_nickanme (agent initialization can have local side effects). Raw bridge mutations are refused. Selected signed mode does not permit a raw bypass; never replay an ambiguous command. Follow each listed schema and model restrictions, act within the person's intent, and preserve existing safety and elicitation gates. Stop and heater-off remain available.`],
 ];
 export const AGENT_GUIDE_INDEX_URI = "bambu://workflow/index";
-const indexText = `Agent task index\n\nUse get_agent_guide with a topic to read these same guides without resources. Use tools/list to discover the current tool names, input and output schemas and annotations. Read the relevant task resource below, then choose the tool appropriate to the person's request. Tool availability may vary with server configuration, platform and printer model. Check returned evidence and errors; do not infer physical outcomes from local configuration.\n\n${taskGuides.map(([slug, title]) => `${title}: bambu://workflow/${slug}`).join("\n")}\nPrinting sequence: ${AGENT_WORKFLOW_URI}\nExisting FDM guidance: guidance://fdm/capability-guidance and guidance://fdm/fit-by-function; use prompts or design_guidance for the other design topics.`;
+const indexText = (hidden = new Set()) => `Agent task index\n\nUse get_agent_guide with a topic to read these same guides without resources. Use tools/list to discover the current tool names, input and output schemas and annotations. Read the relevant task resource below, then choose the tool appropriate to the person's request. Tool availability may vary with server configuration, platform and printer model. Check returned evidence and errors; do not infer physical outcomes from local configuration.\n\n${taskGuides.filter(([slug]) => !hidden.has(`bambu://workflow/${slug}`)).map(([slug, title]) => `${title}: bambu://workflow/${slug}`).join("\n")}\nPrinting sequence: ${AGENT_WORKFLOW_URI}${hidden.has("guidance://fdm/capability-guidance") ? "" : "\nExisting FDM guidance: guidance://fdm/capability-guidance and guidance://fdm/fit-by-function; use prompts or design_guidance for the other design topics."}`;
 export const AGENT_GUIDE_RESOURCES = [
     { uri: AGENT_GUIDE_INDEX_URI, name: "Agent task index", description: "Discover task guides and existing tools.", mimeType: "text/plain" },
     ...taskGuides.map(([slug, title]) => ({ uri: `bambu://workflow/${slug}`, name: title, description: `Agent guide: ${title.toLowerCase()}.`, mimeType: "text/plain" })),
 ];
-export function getAgentGuideResource(uri) {
+/** hidden: guide URIs a host keeps off its endpoint; they are left out of the index too. */
+export function getAgentGuideResource(uri, hidden = new Set()) {
+    if (hidden.has(uri))
+        return undefined;
     if (uri === AGENT_GUIDE_INDEX_URI)
-        return indexText;
+        return indexText(hidden);
     return taskGuides.find(([slug]) => uri === `bambu://workflow/${slug}`)?.[2];
 }
 /** Optional settings only: metadata, never configured values or credential contents. */
@@ -68,14 +71,15 @@ const signingFields = [
 ];
 /** Tool and resources share exactly the same guide text. */
 export const AGENT_GUIDE_TOPICS = ["index", "setup", "status", "camera", "design", "slicing", "dispatch", "controls", "account", "signing", "printing", "files"];
-export function getAgentGuide(topic = "index") {
-    if (typeof topic !== "string" || !AGENT_GUIDE_TOPICS.some(item => item === topic))
+export function getAgentGuide(topic = "index", hidden = new Set()) {
+    const shown = AGENT_GUIDE_TOPICS.filter(item => !hidden.has(`bambu://workflow/${item}`));
+    if (typeof topic !== "string" || !shown.some(item => item === topic))
         throw new Error("Unknown agent guide topic.");
     const uri = `bambu://workflow/${topic}`;
-    const text = topic === "printing" ? AGENT_WORKFLOW_TEXT : getAgentGuideResource(uri);
+    const text = topic === "printing" ? AGENT_WORKFLOW_TEXT : getAgentGuideResource(uri, hidden);
     if (text === undefined)
         throw new Error("Agent guide is unavailable.");
-    return { topic, uri, text, available_topics: [...AGENT_GUIDE_TOPICS], ...(topic === "signing" ? { configuration_fields: signingFields } : {}) };
+    return { topic, uri, text, available_topics: shown, ...(topic === "signing" ? { configuration_fields: signingFields } : {}) };
 }
 export const AGENT_GUIDE_TOOL = {
     name: "get_agent_guide",
