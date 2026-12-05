@@ -287,7 +287,7 @@ async function syncAccountPrintersForCall(name, wanted) {
         return syncAccountPrinters(true);
     // With no printer set up by environment there is no route until the first list arrives.
     const onlyAccount = !PRINTER_REGISTRY.some(p => p.source !== "account");
-    if (name === "list_configured_printers" || (onlyAccount && !ACCOUNT_PRINTERS.synced))
+    if (name === "list_configured_printers" || name === "get_agent_readiness" || (onlyAccount && !ACCOUNT_PRINTERS.synced))
         return syncAccountPrinters();
     void syncAccountPrinters();
 }
@@ -2307,22 +2307,24 @@ export class BambuPrinterMCPServer {
     }
     setupResourceHandlers(server) {
         server.setRequestHandler(ListResourcesRequestSchema, async () => {
+            // Without a host in the environment, the default printer from the Bambu account is listed.
+            const defaultHost = process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST ? DEFAULT_HOST : PRINTER_REGISTRY.find(p => p.isDefault)?.host || DEFAULT_HOST;
             return {
                 resources: [
                     {
-                        uri: `printer://${DEFAULT_HOST}/status`,
+                        uri: `printer://${defaultHost}/status`,
                         name: "Bambu Printer Status",
                         mimeType: "application/json",
                         description: "Current status of the Bambu Lab printer"
                     },
                     {
-                        uri: `printer://${DEFAULT_HOST}/files`,
+                        uri: `printer://${defaultHost}/files`,
                         name: "Bambu Printer Files",
                         mimeType: "application/json",
                         description: "List of files on the Bambu Lab printer"
                     },
                     {
-                        uri: `printer://${DEFAULT_HOST}/hms`,
+                        uri: `printer://${defaultHost}/hms`,
                         name: "Bambu Printer HMS Diagnostics",
                         mimeType: "application/json",
                         description: "HMS and error-related fields from the latest printer status"
@@ -2370,8 +2372,10 @@ export class BambuPrinterMCPServer {
                 throw new McpError(ErrorCode.InvalidRequest, `Invalid resource URI: ${uri}`);
             }
             const [, host, resource] = match;
-            const bambuSerial = DEFAULT_BAMBU_SERIAL;
-            const bambuToken = DEFAULT_BAMBU_TOKEN || PRINTER_REGISTRY.find(p => p.isDefault)?.token || "";
+            // A host that belongs to a known printer (configured or from the account) reads that printer.
+            const known = PRINTER_REGISTRY.find(p => p.host && p.host === host);
+            const bambuSerial = known?.serial || DEFAULT_BAMBU_SERIAL;
+            const bambuToken = known?.token || DEFAULT_BAMBU_TOKEN || PRINTER_REGISTRY.find(p => p.isDefault)?.token || "";
             let content;
             if (resource === "status") {
                 content = await this.bambu.getStatus(host || DEFAULT_HOST, bambuSerial, bambuToken);
@@ -2897,13 +2901,13 @@ export class BambuPrinterMCPServer {
                         }
                     },
                     ...CAMERA_STREAM_TOOLS,
-                    { name: "remote_camera_snapshot", description: "Read one camera frame through direct in-process TUTK networking; returns an MCP JPEG image. Requires configured account and application signing credentials.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-                    { name: "remote_list_files", description: "List bounded model, video or timelapse metadata through direct in-process TUTK networking.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["model", "video", "timelapse"], description: "Category of printer files to list." }, storage: { type: "string", enum: ["", "internal", "external", "emmc", "udisk", "sdcard", "usb"], description: "Optional reported printer storage selector; empty selects the printer default." } }, required: ["kind"], additionalProperties: false } },
-                    { name: "remote_download_file", description: "Download one printer file through direct in-process TUTK networking, verify it and publish it into an existing workspace. Files are limited to 16 MiB and require normal inspection and safety checks before printing.", inputSchema: { type: "object", properties: { path: { type: "string", description: "Absolute printer file path returned by the remote list." }, workspace_id: { type: "string", description: "Existing destination workspace ID." }, filename: { type: "string", description: "Safe destination filename within the workspace." } }, required: ["path", "workspace_id", "filename"], additionalProperties: false } },
-                    { name: "remote_upload_file", description: "Upload a verified workspace artifact to printer internal history without printing. History may rotate; explicit consent is required.", inputSchema: { type: "object", properties: { workspace_id: { type: "string", description: "ID of the existing workspace containing the artifact." }, artifact_id: { type: "string", description: "ID of the verified source artifact in that workspace." }, storage: { type: "string", enum: ["emmc", "udisk"], description: "Destination storage; currently only emmc is supported." }, allow_history_rotation: { type: "boolean", description: "Set true to consent to possible rotation of printer history during upload." } }, required: ["workspace_id", "artifact_id", "storage"], additionalProperties: false } },
-                    { name: "remote_delete_file", description: "Delete one freshly listed exact printer file after explicit confirmation. The list precheck is not atomic with deletion.", inputSchema: { type: "object", properties: { path: { type: "string", description: "Exact absolute printer file path, without wildcards or a trailing slash." }, kind: { type: "string", enum: ["model", "video", "timelapse"], description: "File category used for the fresh list precheck." }, storage: { type: "string", enum: ["", "internal", "external", "emmc", "udisk", "sdcard", "usb"], description: "Optional printer storage selector; empty selects the default." }, confirm: { type: "boolean", description: "Set true to authorize deleting this exact file." }, expected_size: { type: "integer", minimum: 0, description: "Optional expected file size in bytes for the fresh list precheck." } }, required: ["path", "kind", "confirm"], additionalProperties: false } },
-                    { name: "remote_archive_members", description: "List bounded member names in a checksum-verified printer ZIP or 3MF download.", inputSchema: { type: "object", properties: { path: { type: "string", description: "Absolute printer path of the ZIP or 3MF archive." }, offset: { type: "integer", minimum: 0, description: "Zero-based member offset; defaults to 0." }, limit: { type: "integer", minimum: 1, maximum: 100, description: "Maximum member names to return, from 1 to 100; defaults to 50." } }, required: ["path"], additionalProperties: false } },
-                    { name: "remote_archive_extract", description: "Extract one exact member of a verified printer archive into a workspace; this never starts a print.", inputSchema: { type: "object", properties: { path: { type: "string", description: "Absolute printer path of the ZIP or 3MF archive." }, member: { type: "string", description: "Exact member name returned by remote_archive_members." }, workspace_id: { type: "string", description: "Existing destination workspace ID." }, filename: { type: "string", description: "Safe destination filename within the workspace." } }, required: ["path", "member", "workspace_id", "filename"], additionalProperties: false } },
+                    { name: "remote_camera_snapshot", description: "Read one camera frame through direct in-process TUTK networking; returns an MCP JPEG image. Requires configured account and application signing credentials.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." } }, additionalProperties: false } },
+                    { name: "remote_list_files", description: "List bounded model, video or timelapse metadata through direct in-process TUTK networking.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, kind: { type: "string", enum: ["model", "video", "timelapse"], description: "Category of printer files to list." }, storage: { type: "string", enum: ["", "internal", "external", "emmc", "udisk", "sdcard", "usb"], description: "Optional reported printer storage selector; empty selects the printer default." } }, required: ["kind"], additionalProperties: false } },
+                    { name: "remote_download_file", description: "Download one printer file through direct in-process TUTK networking, verify it and publish it into an existing workspace. Files are limited to 16 MiB and require normal inspection and safety checks before printing.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, path: { type: "string", description: "Absolute printer file path returned by the remote list." }, workspace_id: { type: "string", description: "Existing destination workspace ID." }, filename: { type: "string", description: "Safe destination filename within the workspace." } }, required: ["path", "workspace_id", "filename"], additionalProperties: false } },
+                    { name: "remote_upload_file", description: "Upload a verified workspace artifact to printer internal history without printing. History may rotate; explicit consent is required.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, workspace_id: { type: "string", description: "ID of the existing workspace containing the artifact." }, artifact_id: { type: "string", description: "ID of the verified source artifact in that workspace." }, storage: { type: "string", enum: ["emmc", "udisk"], description: "Destination storage; currently only emmc is supported." }, allow_history_rotation: { type: "boolean", description: "Set true to consent to possible rotation of printer history during upload." } }, required: ["workspace_id", "artifact_id", "storage"], additionalProperties: false } },
+                    { name: "remote_delete_file", description: "Delete one freshly listed exact printer file after explicit confirmation. The list precheck is not atomic with deletion.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, path: { type: "string", description: "Exact absolute printer file path, without wildcards or a trailing slash." }, kind: { type: "string", enum: ["model", "video", "timelapse"], description: "File category used for the fresh list precheck." }, storage: { type: "string", enum: ["", "internal", "external", "emmc", "udisk", "sdcard", "usb"], description: "Optional printer storage selector; empty selects the default." }, confirm: { type: "boolean", description: "Set true to authorize deleting this exact file." }, expected_size: { type: "integer", minimum: 0, description: "Optional expected file size in bytes for the fresh list precheck." } }, required: ["path", "kind", "confirm"], additionalProperties: false } },
+                    { name: "remote_archive_members", description: "List bounded member names in a checksum-verified printer ZIP or 3MF download.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, path: { type: "string", description: "Absolute printer path of the ZIP or 3MF archive." }, offset: { type: "integer", minimum: 0, description: "Zero-based member offset; defaults to 0." }, limit: { type: "integer", minimum: 1, maximum: 100, description: "Maximum member names to return, from 1 to 100; defaults to 50." } }, required: ["path"], additionalProperties: false } },
+                    { name: "remote_archive_extract", description: "Extract one exact member of a verified printer archive into a workspace; this never starts a print.", inputSchema: { type: "object", properties: { bambu_serial: { type: "string", description: "Serial of the printer to use; defaults to the server's default printer." }, path: { type: "string", description: "Absolute printer path of the ZIP or 3MF archive." }, member: { type: "string", description: "Exact member name returned by remote_archive_members." }, workspace_id: { type: "string", description: "Existing destination workspace ID." }, filename: { type: "string", description: "Safe destination filename within the workspace." } }, required: ["path", "member", "workspace_id", "filename"], additionalProperties: false } },
                     {
                         name: "camera_snapshot",
                         description: "Capture a single JPEG frame from the printer's chamber camera. A1/P1 use TCP-on-6000; X1/P2S/H2/X2D use RTSP via ffmpeg. Returns JPEG as base64; pass save_path to also write the bytes to disk.",
@@ -3686,7 +3690,7 @@ export class BambuPrinterMCPServer {
             const { name, arguments: requestedArgs } = request.params;
             const declared = await declaredArguments(name);
             const extension = this.extensions.find(candidate => candidate.tools().some(tool => tool.name === name));
-            if (name === "list_configured_printers" || extension?.usesPrinters
+            if (name === "list_configured_printers" || name === "get_agent_readiness" || extension?.usesPrinters
                 || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
                 await syncAccountPrintersForCall(name, requestedArgs?.printer);
             }
@@ -4064,16 +4068,20 @@ export class BambuPrinterMCPServer {
                     case "get_agent_readiness":
                         if (args && Object.keys(args).length)
                             throw new Error("get_agent_readiness does not accept arguments.");
-                        result = getAgentReadiness({
-                            printerHostConfigured: Boolean(process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST),
-                            printerSerialConfigured: Boolean(DEFAULT_BAMBU_SERIAL),
-                            printerTokenConfigured: Boolean(DEFAULT_BAMBU_TOKEN),
-                            printerModelConfigured: Boolean(DEFAULT_BAMBU_MODEL),
-                            signedPrintSelected: DEFAULT_BAMBU_CONNECTION_MODE === "signed_mqtt",
-                            printerTlsCaConfigured: Boolean(process.env.BAMBU_PRINTER_TLS_CA_FILE?.trim() && path.isAbsolute(process.env.BAMBU_PRINTER_TLS_CA_FILE.trim())),
-                            ...signedReadinessContext(),
-                        });
-                        break;
+                        {
+                            // The default printer may come from the environment or from the signed-in Bambu account.
+                            const defaultPrinter = PRINTER_REGISTRY.find(p => p.isDefault);
+                            result = getAgentReadiness({
+                                printerHostConfigured: Boolean(process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST || defaultPrinter?.host),
+                                printerSerialConfigured: Boolean(DEFAULT_BAMBU_SERIAL || defaultPrinter?.serial),
+                                printerTokenConfigured: Boolean(DEFAULT_BAMBU_TOKEN || defaultPrinter?.token),
+                                printerModelConfigured: Boolean(DEFAULT_BAMBU_MODEL || defaultPrinter?.model),
+                                signedPrintSelected: DEFAULT_BAMBU_CONNECTION_MODE === "signed_mqtt",
+                                printerTlsCaConfigured: Boolean(process.env.BAMBU_PRINTER_TLS_CA_FILE?.trim() && path.isAbsolute(process.env.BAMBU_PRINTER_TLS_CA_FILE.trim())),
+                                ...signedReadinessContext(),
+                            });
+                            break;
+                        }
                     case "get_printer_status":
                         if (args?.detail !== undefined && args.detail !== "compact" && args.detail !== "full")
                             throw new Error("detail must be compact or full.");
@@ -4236,8 +4244,10 @@ export class BambuPrinterMCPServer {
                     case "remote_archive_members":
                     case "remote_archive_extract": {
                         const fields = { remote_camera_snapshot: [], remote_list_files: ['kind', 'storage'], remote_download_file: ['path', 'workspace_id', 'filename'], remote_upload_file: ['workspace_id', 'artifact_id', 'storage', 'allow_history_rotation'], remote_delete_file: ['path', 'kind', 'storage', 'confirm', 'expected_size'], remote_archive_members: ['path', 'offset', 'limit'], remote_archive_extract: ['path', 'member', 'workspace_id', 'filename'] };
-                        if (args && Object.keys(args).some(key => !fields[name].includes(key)))
+                        if (args && Object.keys(args).some(key => key !== 'bambu_serial' && !fields[name].includes(key)))
                             throw new Error('Invalid remote operation arguments.');
+                        if (!bambuSerial.trim())
+                            throw new Error('No printer selected: pass printer, or sign in to the Bambu account so its default printer is known.');
                         if (process.env.BAMBU_TUTK_ENABLED !== 'true')
                             throw new Error('Remote camera and file transport is not enabled by the server operator.');
                         const signingDirectory = process.env.BAMBU_SIGNING_DIR?.trim(), stateDirectory = process.env.BAMBU_SIGNING_STATE_DIR?.trim(), osVersion = process.env.BAMBU_HANDY_OS_VERSION?.trim(), lockFile = process.env.BAMBU_TUTK_OPERATION_LOCK_FILE?.trim();

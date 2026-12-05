@@ -1159,6 +1159,15 @@ test('remote archive and mutations use normal MCP boundary and safe explicit pre
  const events=await s.events();assert.equal(events.filter(e=>e.kind==='remote'&&e.operation.operation==='delete').length,2);assert.equal(events.filter(e=>e.kind==='remote'&&e.operation.operation==='upload').length,1);
 });
 
+test('remote tools reach the chosen printer, or the default one',async t=>{
+ const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_PRINTERS:JSON.stringify([{name:'Spare',serial:'20PSPARE',host:'127.0.0.2',model:'x2d'}])}});
+ const listed=(await s.client.listTools()).tools.find(tool=>tool.name==='remote_camera_snapshot');assert.ok(listed.inputSchema.properties.printer);
+ const chosen=await s.client.callTool({name:'remote_camera_snapshot',arguments:{printer:'Spare'}});assert.equal(chosen.content[0].type,'image',JSON.stringify(chosen));
+ const fallback=await s.client.callTool({name:'remote_camera_snapshot',arguments:{}});assert.equal(fallback.content[0].type,'image',JSON.stringify(fallback));
+ const unknown=await s.client.callTool({name:'remote_camera_snapshot',arguments:{printer:'Nope'}});assert.equal(unknown.isError,true);
+ const serials=(await s.events()).filter(e=>e.kind==='account-binding').map(e=>e.serial);assert.deepEqual(serials,['20PSPARE','20PTEST']);
+});
+
 test('remote upload returns typed unknown receipt without retry',async t=>{
  const root=await trackedMkdtemp(path.join(await fs.realpath(os.tmpdir()),'remote-unknown-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',SIGNED_TEST_REMOTE_UNKNOWN:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid())}});

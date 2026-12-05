@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With printers coming only from the Bambu account, `get_agent_readiness` now counts the default printer's address, serial, access code and model from the account instead of reporting them missing, and refreshes the account's printer list first. The `printer://` status, files and HMS resources list and read the account's default printer. The `remote_*` camera and file tools take an optional `printer` (or `bambu_serial`) and otherwise use the default printer, so `remote_camera_snapshot` works without a serial in the environment.
+
 - A host program can embed the server and add its own tools and background work as extensions (`new BambuPrinterMCPServer({ extensions })`, `ServerExtension` in `src/extensions.ts`). Extensions reach the printers through `callTool`, `readTool`, `printers()` and `sendAmsDrying`, which offers only AMS drying start and stop within the AMS limits. The print queue, `get_print_capabilities`, `printer_equipment`, `printer_maintenance`, automatic AMS drying and their Home Assistant link, added earlier in this unreleased cycle, moved out to such a host and are no longer part of this package.
 
 - The artifact store and Orca outbox can be lab-app shared folders: a root that is setgid `2770` for its share group, owned by the server or root, is accepted (others still may not write). When the outbox root is setgid, exports are checked against its own group, since each lab-app share has a separate group. Folders the server creates below the root stay `2750`.
