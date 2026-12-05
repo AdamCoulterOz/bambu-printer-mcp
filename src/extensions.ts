@@ -24,4 +24,16 @@ export interface ServerExtension {
 
 export interface ServerOptions {
   extensions?: ServerExtension[];
+  /**
+   * Tools and prompts a host embedding this server keeps off its MCP endpoint, because
+   * another of its services offers that job. They stay out of tools/list and prompts/list
+   * and are refused when a client calls them; the host itself still reaches them
+   * through callTool and readTool.
+   */
+  hiddenTools?: string[];
+  hiddenPrompts?: string[];
+  /** Resource URIs kept off the endpoint the same way; a hidden bambu://workflow/<topic> guide also leaves get_agent_guide. */
+  hiddenResources?: string[];
+  /** Replaces the server's instructions to clients, for a host that offers a narrower set of tools. */
+  instructions?: string;
 }
