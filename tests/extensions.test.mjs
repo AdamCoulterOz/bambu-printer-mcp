@@ -99,7 +99,8 @@ test('a host can keep engine tools and prompts off its endpoint and still use th
   await assert.rejects(client.readResource({ uri: 'bambu://workflow/files' }));
   const index = await client.callTool({ name: 'get_agent_guide', arguments: {} });
   assert.ok(!index.structuredContent.available_topics.includes('files'));
-  assert.doesNotMatch(index.structuredContent.text, /workflow\/files/);
+  assert.doesNotMatch(index.structuredContent.text, /workflow\/files|fit-by-function/);
+  assert.match(index.structuredContent.text, /capability-guidance/);
   const hiddenGuide = await client.callTool({ name: 'get_agent_guide', arguments: { topic: 'files' } });
   assert.equal(hiddenGuide.isError, true);
   const refused = await client.callTool({ name: 'workspace_create', arguments: {} }).catch(error => ({ isError: true, content: [{ text: String(error) }] }));
