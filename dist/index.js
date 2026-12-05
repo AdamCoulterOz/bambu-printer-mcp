@@ -13,7 +13,7 @@ import { applyPrinterSelection, describePrinters, loadPrinterRegistry, PrinterSe
 import { withAnnotations } from "./tool-annotations.js";
 import { resolveSignedControlConfiguration, signedControlConfiguration, SignedTransport, sendSignedControl, sendTypedLight, signedControlsRequested, accountManager } from "./signing-transport.js";
 import { AGENT_WORKFLOW_INSTRUCTIONS, AGENT_WORKFLOW_RESOURCE, AGENT_WORKFLOW_URI, AGENT_WORKFLOW_TEXT, AGENT_READINESS_TOOL, getAgentReadiness, AGENT_GUIDE_RESOURCES, getAgentGuideResource, AGENT_GUIDE_TOOL, getAgentGuide } from "./agent-workflow.js";
-import { withRemote } from "./counterpart/remote.js";
+import { REMOTE_META_KEY, withRemote } from "./counterpart/remote.js";
 import { refusalReport, slicedFileFacts, slicerReport } from "./counterpart/sliced-file.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
 /** The slicer's verdict beside its result.json (`slicer_report`). */
@@ -1325,6 +1325,23 @@ function scanTemplateRegistry(templateDir) {
 if (!fs.existsSync(TEMP_DIR)) {
     fs.mkdirSync(TEMP_DIR, { recursive: true });
 }
+/** The printer's ams_filament_drying command for a request, refused outside the AMS limits. */
+export function amsDryingCommand(request) {
+    const ams = request?.ams_id;
+    if (!Number.isInteger(ams) || ams < 0 || (ams > 3 && (ams < 128 || ams > 135)))
+        throw new Error("ams_id must be 0-3, or 128-135 for an AMS HT.");
+    if (request.action === "stop") {
+        return { command: "ams_filament_drying", ams_id: ams, temp: 0, cooling_temp: 0, duration: 0, humidity: 0, mode: 0, rotate_tray: false, filament: "", close_power_conflict: false };
+    }
+    if (request.action !== "start")
+        throw new Error("action must be start or stop.");
+    const top = ams >= 128 ? 85 : 65;
+    if (!Number.isInteger(request.temp_c) || request.temp_c < 45 || request.temp_c > top)
+        throw new Error(`temp_c must be a whole number from 45 to ${top}.`);
+    if (!Number.isInteger(request.hours) || request.hours < 1 || request.hours > 24)
+        throw new Error("hours must be a whole number from 1 to 24.");
+    return { command: "ams_filament_drying", ams_id: ams, temp: request.temp_c, cooling_temp: 45, duration: request.hours, humidity: 0, mode: 1, rotate_tray: false, filament: "", close_power_conflict: false };
+}
 export class BambuPrinterMCPServer {
     constructor(options = {}) {
         this.cad = new CadEngine({ outputRoots: [TEMP_DIR, ...(process.env.CAD_OUTPUT_DIRS?.split(path.delimiter).filter(Boolean) ?? [])] });
@@ -1393,15 +1410,19 @@ export class BambuPrinterMCPServer {
         return PRINTER_REGISTRY.filter(printer => printer.model).map(printer => ({ name: printer.name, serial: printer.serial, model: printer.model }));
     }
     /**
-     * Sends one print command to a configured printer for a host that embeds this
-     * server, over the route other controls use: signed controls when they are
-     * selected, the native X2D route when it is installed, otherwise the direct
-     * MQTT connection. Resolves once the printer's broker accepted it.
+     * Starts or stops AMS drying on a configured printer, for a host that embeds
+     * this server and runs drying itself. Only this command is offered, within the
+     * AMS limits the signed route enforces (45-65 °C, or 85 °C for an AMS HT; 1-24
+     * hours); print starts, heating and resume stay behind their checked tools. It
+     * goes over the route other controls use: signed controls when selected, the
+     * native X2D route when installed, otherwise direct MQTT. Resolves once the
+     * printer's broker accepted it.
      */
-    async sendPrintCommand(serial, command) {
+    async sendAmsDrying(serial, request) {
         const configured = PRINTER_REGISTRY.find(entry => entry.serial === serial);
         if (!configured)
             throw new Error(`Printer ${serial} is not configured.`);
+        const command = amsDryingCommand(request);
         if (signedControlsRequested(process.env)) {
             const config = await resolveSignedControlConfiguration(process.env, configured.host, configured.token, configured.serial);
             if (!config)
@@ -2393,7 +2414,6 @@ export class BambuPrinterMCPServer {
                     AGENT_READINESS_TOOL,
                     AGENT_GUIDE_TOOL,
                     ...workspaceArtifactTools,
-                    ...this.extensions.flatMap(extension => extension.tools()),
                     { name: "account_status", description: "Report whether a private cached Bambu account session exists; ready does not mean it was validated online.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
                     { name: "account_login", description: "Start a short-lived local browser login; credentials and verification codes are entered only in that browser.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "The Bambu account region." } }, required: ["region"], additionalProperties: false } },
                     { name: "account_setup_signing", description: "Explicitly issue or renew signing credentials. Automatic setup downloads one verified official package; supplied APK and private source files remain supported. Requires BAMBU_SIGNING_BOOTSTRAP_ENABLED=true and a private signing directory. Returns expiry; no secrets are accepted as arguments.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "Bambu region for issuance." }, method: { type: "string", enum: ["automatic", "apk", "files"], description: "Source method; omission preserves configured sources and otherwise selects automatic." } }, required: ["region"], additionalProperties: false } },
@@ -3648,6 +3668,12 @@ export class BambuPrinterMCPServer {
                         outputSchema: FUSION_EXPORT_OUTPUT_SCHEMA
                     }
                 ].map(withPrinterChoice).map(withAnnotations).map(withRemote)
+                    // An extension declares its own hints and remote scope; this package's tables only fill what it leaves out.
+                    .concat(this.extensions.flatMap(extension => extension.tools()).map(tool => ({
+                    ...tool,
+                    annotations: tool.annotations ?? withAnnotations(tool).annotations,
+                    _meta: tool._meta?.[REMOTE_META_KEY] ? tool._meta : withRemote(tool)._meta,
+                })))
             };
         };
         server.setRequestHandler(ListToolsRequestSchema, listTools);
@@ -3672,7 +3698,9 @@ export class BambuPrinterMCPServer {
                 }
                 catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
-                    return { isError: true, content: [{ type: "text", text: message }], structuredContent: { status: "error", message, tool: name } };
+                    // A tool with an output schema would fail the client's validation with this shape, so it gets text only.
+                    const schema = extension.tools().find(tool => tool.name === name)?.outputSchema;
+                    return { isError: true, content: [{ type: "text", text: message }], ...(schema ? {} : { structuredContent: { status: "error", message, tool: name } }) };
                 }
             }
             let args;

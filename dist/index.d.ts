@@ -6,6 +6,18 @@ import { type ColourNames } from "./counterpart/filaments.js";
 export declare const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string>;
 /** Bambu Studio's own colour names for its filaments, read once from the configured slicer's profiles. */
 export declare function colourNames(): ColourNames;
+/** A start or stop for one AMS unit's drying, as `sendAmsDrying` takes it. */
+export type AmsDryingRequest = {
+    ams_id: number;
+    action: "stop";
+} | {
+    ams_id: number;
+    action: "start";
+    temp_c: number;
+    hours: number;
+};
+/** The printer's ams_filament_drying command for a request, refused outside the AMS limits. */
+export declare function amsDryingCommand(request: AmsDryingRequest): Record<string, unknown>;
 export declare class BambuPrinterMCPServer {
     private server;
     private bambu;
@@ -43,12 +55,15 @@ export declare class BambuPrinterMCPServer {
         model: string;
     }>;
     /**
-     * Sends one print command to a configured printer for a host that embeds this
-     * server, over the route other controls use: signed controls when they are
-     * selected, the native X2D route when it is installed, otherwise the direct
-     * MQTT connection. Resolves once the printer's broker accepted it.
+     * Starts or stops AMS drying on a configured printer, for a host that embeds
+     * this server and runs drying itself. Only this command is offered, within the
+     * AMS limits the signed route enforces (45-65 °C, or 85 °C for an AMS HT; 1-24
+     * hours); print starts, heating and resume stay behind their checked tools. It
+     * goes over the route other controls use: signed controls when selected, the
+     * native X2D route when installed, otherwise direct MQTT. Resolves once the
+     * printer's broker accepted it.
      */
-    sendPrintCommand(serial: string, command: Record<string, unknown>): Promise<void>;
+    sendAmsDrying(serial: string, request: AmsDryingRequest): Promise<void>;
     /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
     private createProtocolServer;
     /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */

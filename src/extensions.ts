@@ -4,7 +4,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
  * Adds tools and background work to a BambuPrinterMCPServer that a host embeds,
  * such as a print queue or a home-automation link. An extension reaches the
  * printers only through the server's public methods (callTool, readTool,
- * printers, sendPrintCommand), so its calls pass the same checks as any client's.
+ * printers, sendAmsDrying), so its calls pass the same checks as any client's.
  */
 export interface ServerExtension {
   /** The tools it adds to the server's list. Names must not clash with the server's own. */

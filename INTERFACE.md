@@ -67,7 +67,7 @@ Managed user-token refresh is separate from application certificate renewal. Fre
 
 ## Embedding
 
-A host can add tools and background work through `ServerExtension` (`src/extensions.ts`). Extensions reach printers only through `callTool`/`readTool` (the server's own tools, in process, with all of their checks), `printers()` and `sendPrintCommand` (one command over the selected control route).
+A host can add tools and background work through `ServerExtension` (`src/extensions.ts`). Extensions reach printers only through `callTool`/`readTool` (the server's own tools, in process, with all of their checks), `printers()` and `sendAmsDrying` (AMS drying start or stop only, within the AMS limits, over the selected control route; no other raw command is offered).
 
 ## Evidence and compatibility
 

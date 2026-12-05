@@ -262,8 +262,9 @@ await server.run();
 An extension (`ServerExtension` in `src/extensions.ts`) lists its tools, handles calls to them, and can
 start and stop background work with the server. It reaches the printers only through the server's public
 methods: `callTool` and `readTool` call the server's own tools in process, so they pass the same checks
-as any client's call; `printers()` lists the configured printers; and `sendPrintCommand` sends one print
-command over the selected control route.
+as any client's call; `printers()` lists the configured printers; and `sendAmsDrying` starts or stops one AMS unit's drying
+within the AMS limits, over the selected control route. No other raw printer command is offered: print
+starts, heating and resume go through their checked tools.
 
 ## AMS (Automatic Material System) Setup
 
