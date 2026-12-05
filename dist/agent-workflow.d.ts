@@ -15,7 +15,8 @@ export declare const AGENT_GUIDE_RESOURCES: {
     description: string;
     mimeType: string;
 }[];
-export declare function getAgentGuideResource(uri: string): string | undefined;
+/** hidden: guide URIs a host keeps off its endpoint; they are left out of the index too. */
+export declare function getAgentGuideResource(uri: string, hidden?: ReadonlySet<string>): string | undefined;
 type SigningSetupField = {
     env: string;
     label: string;
@@ -30,7 +31,7 @@ type SigningSetupField = {
 /** Tool and resources share exactly the same guide text. */
 export declare const AGENT_GUIDE_TOPICS: readonly ["index", "setup", "status", "camera", "design", "slicing", "dispatch", "controls", "account", "signing", "printing", "files"];
 export type AgentGuideTopic = typeof AGENT_GUIDE_TOPICS[number];
-export declare function getAgentGuide(topic?: unknown): {
+export declare function getAgentGuide(topic?: unknown, hidden?: ReadonlySet<string>): {
     configuration_fields?: SigningSetupField[] | undefined;
     topic: string;
     uri: string;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A host that embeds the server can keep some of its tools, prompts and resources off its endpoint (`hiddenTools`, `hiddenPrompts`, `hiddenResources` in `ServerOptions`) and replace its instructions to clients (`instructions`). Hidden items are left out of the lists, `get_agent_guide`'s topics and its task index, and are refused for clients; the host still reaches them through `callTool` and `readTool`.
+
 - With printers coming only from the Bambu account, `get_agent_readiness` now counts the default printer's address, serial, access code and model from the account instead of reporting them missing, and refreshes the account's printer list first. The `printer://` status, files and HMS resources list and read the account's default printer. The `remote_*` camera and file tools take an optional `printer` (or `bambu_serial`) and otherwise use the default printer, so `remote_camera_snapshot` works without a serial in the environment.
 
 - A host program can embed the server and add its own tools and background work as extensions (`new BambuPrinterMCPServer({ extensions })`, `ServerExtension` in `src/extensions.ts`). Extensions reach the printers through `callTool`, `readTool`, `printers()` and `sendAmsDrying`, which offers only AMS drying start and stop within the AMS limits. The print queue, `get_print_capabilities`, `printer_equipment`, `printer_maintenance`, automatic AMS drying and their Home Assistant link, added earlier in this unreleased cycle, moved out to such a host and are no longer part of this package.

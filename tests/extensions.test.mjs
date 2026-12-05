@@ -34,10 +34,23 @@ const server = new BambuPrinterMCPServer({ extensions: [{
 await server.run();
 `;
 
-async function connect(t) {
+// A host that keeps one engine tool and one prompt off its endpoint but still uses the tool itself.
+const hidingHost = `
+import { BambuPrinterMCPServer } from ${JSON.stringify(entry)};
+const server = new BambuPrinterMCPServer({
+  hiddenTools: ['workspace_create'], hiddenPrompts: ['fdm_design'], hiddenResources: ['bambu://workflow/files', 'guidance://fdm/fit-by-function'], instructions: 'Only the host tools.',
+  extensions: [{
+    tools: () => [{ name: 'host_uses_hidden', description: 'Uses a hidden tool.', inputSchema: { type: 'object', properties: {} } }],
+    async handle() { const made = await server.callTool('workspace_create', {}); return { reached: !/Unknown tool/.test(made.text) }; },
+  }],
+});
+await server.run();
+`;
+
+async function connect(t, script_ = host) {
   const dir = await trackedMkdtemp(join(tmpdir(), 'extensions-'));
   const script = join(dir, 'host.mjs');
-  await writeFile(script, host);
+  await writeFile(script, script_);
   const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', preload, script], cwd: dir, stderr: 'pipe',
     env: { HOME: dir, MCP_TRANSPORT: 'stdio', BAMBU_MODEL: '', BAMBU_PRINTER_MODEL: '', BAMBU_PRINTER_HOST: '127.0.0.1', PRINTER_HOST: '127.0.0.1',
       BAMBU_SERIAL: '', BAMBU_PRINTER_SERIAL: '', BAMBU_TOKEN: '', BAMBU_PRINTER_ACCESS_TOKEN: '', INSPECTION_NETWORK_LOG: join(dir, 'network.log') } });
@@ -69,6 +82,33 @@ test('an extension keeps its own hints and remote scope, and its errors fit its 
   const plainFailed = await client.callTool({ name: 'host_plain_fails', arguments: {} });
   assert.equal(plainFailed.isError, true);
   assert.equal(plainFailed.structuredContent.status, 'error');
+});
+
+test('a host can keep engine tools and prompts off its endpoint and still use them itself', async t => {
+  const client = await connect(t, hidingHost);
+  assert.equal(client.getInstructions(), 'Only the host tools.');
+  const tools = new Set((await client.listTools()).tools.map(tool => tool.name));
+  assert.ok(!tools.has('workspace_create'));
+  assert.ok(tools.has('get_printer_status') && tools.has('host_uses_hidden'));
+  const prompts = new Set((await client.listPrompts()).prompts.map(prompt => prompt.name));
+  assert.ok(!prompts.has('fdm_design'));
+  await assert.rejects(client.getPrompt({ name: 'fdm_design', arguments: {} }));
+  const resources = new Set((await client.listResources()).resources.map(resource => resource.uri));
+  assert.ok(!resources.has('bambu://workflow/files') && !resources.has('guidance://fdm/fit-by-function'));
+  assert.ok(resources.has('bambu://workflow/printing'));
+  await assert.rejects(client.readResource({ uri: 'bambu://workflow/files' }));
+  const index = await client.callTool({ name: 'get_agent_guide', arguments: {} });
+  assert.ok(!index.structuredContent.available_topics.includes('files'));
+  assert.doesNotMatch(index.structuredContent.text, /workflow\/files|fit-by-function/);
+  assert.match(index.structuredContent.text, /capability-guidance/);
+  const hiddenGuide = await client.callTool({ name: 'get_agent_guide', arguments: { topic: 'files' } });
+  assert.equal(hiddenGuide.isError, true);
+  const refused = await client.callTool({ name: 'workspace_create', arguments: {} }).catch(error => ({ isError: true, content: [{ text: String(error) }] }));
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /Unknown tool/);
+  const used = await client.callTool({ name: 'host_uses_hidden', arguments: {} });
+  assert.notEqual(used.isError, true, used.content?.[0]?.text);
+  assert.deepEqual(used.structuredContent, { reached: true });
 });
 
 test('sendAmsDrying builds only drying commands, within the AMS limits', () => {

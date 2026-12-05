@@ -1355,6 +1355,10 @@ export class BambuPrinterMCPServer {
         this.confirmationTimeoutMs = parseConfirmationTimeout(process.env.BAMBU_CONFIRMATION_TIMEOUT_MS);
         this.runtimeConfig = readRuntimeConfig();
         this.extensions = options.extensions ?? [];
+        this.hiddenTools = new Set(options.hiddenTools ?? []);
+        this.hiddenPrompts = new Set(options.hiddenPrompts ?? []);
+        this.hiddenResources = new Set(options.hiddenResources ?? []);
+        this.instructions = options.instructions ?? (SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + AGENT_WORKFLOW_INSTRUCTIONS + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : ""));
         this.bambu = new BambuImplementation(async (message) => {
             try {
                 const { server, signal, requestId } = requestOwner();
@@ -1389,7 +1393,7 @@ export class BambuPrinterMCPServer {
     async callTool(name, args, timeoutMs = 120000, signal) {
         this.internalClient ?? (this.internalClient = (async () => {
             const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-            await this.createProtocolServer().connect(serverSide);
+            await this.createProtocolServer(true).connect(serverSide);
             const client = new Client({ name: "embedded-host", version: SERVER_INFO.version });
             await client.connect(clientSide);
             return client;
@@ -1438,7 +1442,8 @@ export class BambuPrinterMCPServer {
         await this.bambu.publishPrintCommand(configured.host, configured.serial, configured.token, command);
     }
     /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
-    createProtocolServer() {
+    /** internal: the host's own in-process client, which also reaches the tools hidden from clients. */
+    createProtocolServer(internal = false) {
         const server = new Server(SERVER_INFO, {
             jsonSchemaValidator: lazyJsonSchemaValidator,
             capabilities: {
@@ -1446,12 +1451,12 @@ export class BambuPrinterMCPServer {
                 resources: {},
                 tools: {}
             },
-            instructions: SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + AGENT_WORKFLOW_INSTRUCTIONS + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : "")
+            instructions: this.instructions
         });
         server.onerror = error => { console.error("[MCP Error]", error); };
-        this.setupResourceHandlers(server);
-        this.setupPromptHandlers(server);
-        this.setupToolHandlers(server);
+        this.setupResourceHandlers(server, internal);
+        this.setupPromptHandlers(server, internal);
+        this.setupToolHandlers(server, internal);
         return server;
     }
     /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */
@@ -2283,11 +2288,14 @@ export class BambuPrinterMCPServer {
         };
     }
     /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
-    setupPromptHandlers(server) {
+    setupPromptHandlers(server, internal = false) {
+        const shown = (name) => internal || !this.hiddenPrompts.has(name);
         server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-            prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })),
+            prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].filter(p => shown(p.name)).map(({ name, title, description }) => ({ name, title, description })),
         }));
         server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+            if (!shown(request.params.name))
+                throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
             if (request.params.name === FDM_SLICING_PROMPT.name) {
                 // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
                 const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
@@ -2305,7 +2313,8 @@ export class BambuPrinterMCPServer {
             };
         });
     }
-    setupResourceHandlers(server) {
+    setupResourceHandlers(server, internal = false) {
+        const hidden = internal ? new Set() : this.hiddenResources;
         server.setRequestHandler(ListResourcesRequestSchema, async () => {
             // Without a host in the environment, the default printer from the Bambu account is listed.
             const defaultHost = process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST ? DEFAULT_HOST : PRINTER_REGISTRY.find(p => p.isDefault)?.host || DEFAULT_HOST;
@@ -2333,7 +2342,7 @@ export class BambuPrinterMCPServer {
                     FDM_FIT_RESOURCE,
                     AGENT_WORKFLOW_RESOURCE,
                     ...AGENT_GUIDE_RESOURCES
-                ],
+                ].filter(resource => !hidden.has(resource.uri)),
                 templates: [
                     {
                         uriTemplate: "printer://{host}/status",
@@ -2355,7 +2364,9 @@ export class BambuPrinterMCPServer {
         });
         server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
             const uri = request.params.uri;
-            const guide = getAgentGuideResource(uri);
+            if (hidden.has(uri))
+                throw new McpError(ErrorCode.InvalidRequest, `Unknown resource: ${uri}`);
+            const guide = getAgentGuideResource(uri, hidden);
             if (guide !== undefined)
                 return { contents: [{ uri, mimeType: "text/plain", text: guide }] };
             if (uri === AGENT_WORKFLOW_URI) {
@@ -2411,7 +2422,7 @@ export class BambuPrinterMCPServer {
             };
         });
     }
-    setupToolHandlers(server) {
+    setupToolHandlers(server, internal = false) {
         const listTools = async () => {
             return {
                 tools: [
@@ -3680,7 +3691,10 @@ export class BambuPrinterMCPServer {
                 })))
             };
         };
-        server.setRequestHandler(ListToolsRequestSchema, listTools);
+        server.setRequestHandler(ListToolsRequestSchema, async () => {
+            const listed = await listTools();
+            return internal || !this.hiddenTools.size ? listed : { ...listed, tools: listed.tools.filter(tool => !this.hiddenTools.has(tool.name)) };
+        });
         // A selected printer fills only the routing arguments each tool declares.
         let toolArguments;
         const declaredArguments = async (tool) => (await (toolArguments ?? (toolArguments = listTools().then(({ tools }) => new Map(tools.map(entry => [entry.name, new Set(Object.keys(entry.inputSchema.properties ?? {}))])))))).get(tool);
@@ -3688,6 +3702,8 @@ export class BambuPrinterMCPServer {
         server.setRequestHandler(CallToolRequestSchema, (request, extra) => withRequestOwner(server, extra, () => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
             extra.signal.throwIfAborted();
             const { name, arguments: requestedArgs } = request.params;
+            if (!internal && this.hiddenTools.has(name))
+                throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
             const declared = await declaredArguments(name);
             const extension = this.extensions.find(candidate => candidate.tools().some(tool => tool.name === name));
             if (name === "list_configured_printers" || name === "get_agent_readiness" || extension?.usesPrinters
@@ -4063,7 +4079,7 @@ export class BambuPrinterMCPServer {
                     case "get_agent_guide":
                         if (args && Object.keys(args).some(key => key !== "topic"))
                             throw new Error("get_agent_guide accepts only topic.");
-                        result = getAgentGuide(args?.topic);
+                        result = getAgentGuide(args?.topic, internal ? undefined : this.hiddenResources);
                         break;
                     case "get_agent_readiness":
                         if (args && Object.keys(args).length)
@@ -5478,7 +5494,7 @@ export class BambuPrinterMCPServer {
             platformUsers: new Set([...parseCsvEnv(process.env.MCP_HTTP_PLATFORM_USERS)].map(user => user.toLowerCase())),
             serverInfo: SERVER_INFO,
             onUnsettled: () => { console.error("[MCP Shutdown] An operation did not settle after cancellation; outcomes may be unknown. Forcing shutdown."); void this.shutdown(1); },
-            instructions: SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + AGENT_WORKFLOW_INSTRUCTIONS + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : ""),
+            instructions: this.instructions,
         }, () => this.createProtocolServer());
         await this.httpRuntime.listen();
         const address = this.httpRuntime.httpServer.address();

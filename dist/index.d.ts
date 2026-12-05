@@ -31,6 +31,10 @@ export declare class BambuPrinterMCPServer {
     private readonly runtimeConfig;
     private httpRuntime?;
     private readonly extensions;
+    private readonly hiddenTools;
+    private readonly hiddenPrompts;
+    private readonly hiddenResources;
+    private readonly instructions;
     private shuttingDown;
     private shutdownExitCode;
     private readonly confirmationTimeoutMs;
@@ -65,6 +69,7 @@ export declare class BambuPrinterMCPServer {
      */
     sendAmsDrying(serial: string, request: AmsDryingRequest): Promise<void>;
     /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
+    /** internal: the host's own in-process client, which also reaches the tools hidden from clients. */
     private createProtocolServer;
     /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */
     private blenderAddonHandshake;
@@ -102,9 +107,9 @@ export declare class BambuPrinterMCPServer {
     private resolveTemplatePath;
     private saveTemplate;
     /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
-    setupPromptHandlers(server: Server): void;
-    setupResourceHandlers(server: Server): void;
-    setupToolHandlers(server: Server): void;
+    setupPromptHandlers(server: Server, internal?: boolean): void;
+    setupResourceHandlers(server: Server, internal?: boolean): void;
+    setupToolHandlers(server: Server, internal?: boolean): void;
     startStdio(): Promise<void>;
     shutdown(exitCode?: number): Promise<void>;
     startHttp(): Promise<void>;
