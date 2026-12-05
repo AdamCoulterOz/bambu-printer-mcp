@@ -4,17 +4,6 @@ import { matchFilamentLibrary, unifyFilamentInventory, type CloudFilamentInvento
 import { workspaceArtifactTools, handleWorkspaceArtifactTool, WorkspaceArtifactError } from "./workspace-artifacts.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { QueueDispatcher, type PrinterRef, type PrintResult } from "./queue/dispatcher.js";
-import { bedTypeArgument } from "./queue/equipment.js";
-import { HomeAssistantLink, TASK_CHECK_EVENT, homeAssistantConfig } from "./queue/home-assistant.js";
-import { QueueShare } from "./queue/share.js";
-import { rgb as queueRgb, type LoadedTray } from "./queue/setup.js";
-import { QueueError, QueueStore, newId as newQueueId } from "./queue/store.js";
-import { QueueTools, isQueueTool, libraryReels, queueTools } from "./queue/tools.js";
-import { DryingController, type DryingPrinter } from "./drying/controller.js";
-import { readPrinter } from "./drying/reading.js";
-import { DryingError, DryingStore } from "./drying/store.js";
-import { DRYING_COMMAND_EVENT, DRYING_EVENT, dryingTools, handleDryingTool, isDryingTool } from "./drying/tools.js";
 import {physicalProblems} from "./counterpart/visual-evidence.js";
 import {flightKey} from "./counterpart/flight-record.js";
 import {FLIGHT_RECORD_PROPERTIES,FLIGHT_RECORD_DESCRIPTION,FLIGHT_RECORD_OUTPUT_SCHEMA,flightReadOptions,flightRecordResult,FLIGHT_ASSESS_PROPERTIES,FLIGHT_ASSESS_REQUIRED,FLIGHT_ASSESS_DESCRIPTION,PRINT_EVIDENCE_GUIDANCE,visualSubmission} from "./counterpart/flight-tools.js";
@@ -22,6 +11,8 @@ import {CAMERA_STREAM_TOOLS} from "./printers/camera-tools.js";
 import { AccountPrinterSync, accountPrintersEnabled } from "./printers/account-printers.js";
 import { applyPrinterSelection, describePrinters, loadPrinterRegistry, PrinterSelectionError, withPrinterChoice, type ConfiguredPrinter } from "./printers/registry.js";
 import { withAnnotations } from "./tool-annotations.js";
+import type { ServerExtension, ServerOptions } from "./extensions.js";
+export type { ServerExtension, ServerOptions } from "./extensions.js";
 import { resolveSignedControlConfiguration, signedControlConfiguration, SignedTransport, sendSignedControl, sendTypedLight, signedControlsRequested, accountManager } from "./signing-transport.js";
 import type { CommandInput } from "./signing/index.js";
 import { AGENT_WORKFLOW_INSTRUCTIONS, AGENT_WORKFLOW_RESOURCE, AGENT_WORKFLOW_URI, AGENT_WORKFLOW_TEXT, AGENT_READINESS_TOOL, getAgentReadiness, AGENT_GUIDE_RESOURCES, getAgentGuideResource, AGENT_GUIDE_TOOL, getAgentGuide } from "./agent-workflow.js";
@@ -403,7 +394,7 @@ function resolveNozzleVolumeType(value: unknown): "Standard" | "High Flow" | und
 const VALID_BAMBUSTUDIO_CLI_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"] as const;
 
 // Map model IDs to BambuStudio --load-machine preset names
-const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
+export const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
   p1s: (n) => `Bambu Lab P1S ${n} nozzle`,
   p1p: (n) => `Bambu Lab P1P ${n} nozzle`,
   p2s: (n) => `Bambu Lab P2S ${n} nozzle`,
@@ -531,7 +522,7 @@ function slicerSetupNow(): SlicerSetup {
 }
 let colourNamesCache: ColourNames | null = null;
 /** Bambu Studio's own colour names for its filaments, read once from the configured slicer's profiles. */
-function colourNames(): ColourNames {
+export function colourNames(): ColourNames {
   if (colourNamesCache) return colourNamesCache;
   const names = loadColourNames(filamentProfileDirectory());
   // A slicer installed later still names its colours: only a table that loaded is kept.
@@ -1622,16 +1613,14 @@ export class BambuPrinterMCPServer {
   private stlManipulator: STLManipulator;
   private readonly runtimeConfig: RuntimeConfig;
   private httpRuntime?: HttpRequests;
-  private queue?: QueueDispatcher;
-  private queueHomeAssistant?: HomeAssistantLink;
-  private queueTools!: QueueTools;
-  private drying?: DryingController;
+  private readonly extensions: ServerExtension[];
   private shuttingDown = false;
   private shutdownExitCode = 0;
   private readonly confirmationTimeoutMs = parseConfirmationTimeout(process.env.BAMBU_CONFIRMATION_TIMEOUT_MS);
 
-  constructor() {
+  constructor(options: ServerOptions = {}) {
     this.runtimeConfig = readRuntimeConfig();
+    this.extensions = options.extensions ?? [];
 
     this.bambu = new BambuImplementation(async message => {
       try {
@@ -1663,7 +1652,6 @@ export class BambuPrinterMCPServer {
     this.stlManipulator = new STLManipulator(TEMP_DIR);
 
     this.server = this.createProtocolServer();
-    this.setupQueue();
   }
 
   /**
@@ -1673,11 +1661,11 @@ export class BambuPrinterMCPServer {
    * that needs a person's confirmation fails instead of being answered here.
    */
   private internalClient: Promise<Client> | undefined;
-  private async callOwnTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structured: Record<string, any> | undefined }> {
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structured: Record<string, any> | undefined }> {
     this.internalClient ??= (async () => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       await this.createProtocolServer().connect(serverSide);
-      const client = new Client({ name: "print-queue", version: SERVER_INFO.version });
+      const client = new Client({ name: "embedded-host", version: SERVER_INFO.version });
       await client.connect(clientSide);
       return client;
     })();
@@ -1686,48 +1674,26 @@ export class BambuPrinterMCPServer {
     return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
       structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent as Record<string, any> : undefined };
   }
-  private async readOwnTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
-    const result = await this.callOwnTool(name, args);
+  async readTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
+    const result = await this.callTool(name, args);
     if (result.isError) throw new Error(result.text.replace(/^Error: /, "") || `${name} failed.`);
     return result.structured ?? JSON.parse(result.text);
   }
 
-  private queuePrinters(): PrinterRef[] {
+  /** The printers this server controls, by name, serial and model. */
+  printers(): Array<{ name: string; serial: string; model: string }> {
     return PRINTER_REGISTRY.filter(printer => printer.model).map(printer => ({ name: printer.name, serial: printer.serial, model: printer.model }));
   }
 
-  private libraryCache: { at: number; spools: Array<Record<string, any>> } | undefined;
-  private async queueLibrary(): Promise<Array<Record<string, any>> | null> {
-    if (this.libraryCache && Date.now() - this.libraryCache.at < 5 * 60_000) return this.libraryCache.spools;
-    const snapshot = await accountManager.listFilamentInventory(process.env);
-    const spools = snapshot.spools.map(spool => ({ ...spool,
-      load_state: spool.reported_location?.in_printer === true ? "loaded" : spool.reported_location?.in_printer === false ? "not_loaded" : "unknown",
-      location: spool.reported_location?.device_name ? { device_name: spool.reported_location.device_name } : null }));
-    this.libraryCache = { at: Date.now(), spools };
-    return spools;
-  }
-
-  private async queueLive(printer: PrinterRef): Promise<{ state: string | null; nozzles: number[] | null }> {
-    const status = await this.readOwnTool("get_printer_status", { printer: printer.serial, detail: "full" });
-    const raw = status.raw && typeof status.raw === "object" ? status.raw : {};
-    const rawState = status.status ?? raw.gcode_state;
-    const state = typeof rawState === "string" && /^[A-Za-z_]{1,32}$/.test(rawState) ? rawState.toUpperCase() : null;
-    // A display reading for the setup steps only; print_3mf checks the fitted nozzles itself, fresh.
-    const info = Array.isArray(raw.device?.nozzle?.info) ? raw.device.nozzle.info : undefined;
-    const sizes = info
-      ? info.filter((entry: any) => Number(entry?.id) < 16).sort((a: any, b: any) => Number(a.id) - Number(b.id)).map((entry: any) => Number(entry?.diameter))
-      : raw.nozzle_diameter !== undefined ? [raw.nozzle_diameter].flat().map(Number) : [];
-    return { state: status.connected === false ? null : state, nozzles: sizes.length && sizes.every((size: number) => Number.isFinite(size) && size > 0) ? sizes : null };
-  }
-
   /**
-   * Sends one AMS drying command for the drying controller, over the route other controls use:
-   * signed controls when they are selected, the native X2D route when it is installed, otherwise
-   * the direct MQTT connection.
+   * Sends one print command to a configured printer for a host that embeds this
+   * server, over the route other controls use: signed controls when they are
+   * selected, the native X2D route when it is installed, otherwise the direct
+   * MQTT connection. Resolves once the printer's broker accepted it.
    */
-  private async dryingSend(printer: DryingPrinter, command: Record<string, unknown>): Promise<void> {
-    const configured = PRINTER_REGISTRY.find(entry => entry.serial === printer.serial);
-    if (!configured) throw new Error(`${printer.name} is not configured.`);
+  async sendPrintCommand(serial: string, command: Record<string, unknown>): Promise<void> {
+    const configured = PRINTER_REGISTRY.find(entry => entry.serial === serial);
+    if (!configured) throw new Error(`Printer ${serial} is not configured.`);
     if (signedControlsRequested(process.env)) {
       const config = await resolveSignedControlConfiguration(process.env, configured.host, configured.token, configured.serial);
       if (!config) throw new Error("Signed control configuration is unavailable.");
@@ -1740,115 +1706,6 @@ export class BambuPrinterMCPServer {
       return;
     }
     await this.bambu.publishPrintCommand(configured.host, configured.serial, configured.token, command);
-  }
-
-  private async queueTrays(printer: PrinterRef): Promise<LoadedTray[]> {
-    const inventory = await this.readOwnTool("get_printer_filaments", { printer: printer.serial });
-    return (Array.isArray(inventory.trays) ? inventory.trays : []).map((tray: any) => ({
-      slot: typeof tray.slot === "number" ? tray.slot : null, loaded: tray.loaded === true,
-      tray_info_idx: tray.tray_info_idx ?? null, tray_type: tray.tray_type ?? null, tray_color: tray.tray_color ?? null,
-      label: tray.label ?? null, spool_name: tray.spool_name ?? null,
-      nozzle: typeof tray.physical_extruder?.index === "number" ? tray.physical_extruder.index : null,
-    }));
-  }
-
-  private async queuePrint(printer: PrinterRef, job: { file: { path: string; filename: string }; plate_index: number; setup: { bed_type: string | null } }, amsSlots: number[], signal?: AbortSignal): Promise<PrintResult> {
-    // Each copy is sent under its own name, so a printer that keeps earlier jobs never sees a clash.
-    // The name keeps the file's own ending, because print_3mf chooses how to send a file from it.
-    const ending = /\.gcode\.3mf$/i.test(job.file.filename) ? ".gcode.3mf" : ".3mf";
-    const stem = job.file.filename.replace(/(\.gcode)?\.3mf$/i, "").slice(0, 40);
-    const copy = path.join(path.dirname(job.file.path), `${stem}_${newQueueId(3)}${ending}`);
-    fs.copyFileSync(job.file.path, copy);
-    try {
-      const bedType = bedTypeArgument(job.setup.bed_type);
-      const result = await this.callOwnTool("print_3mf", {
-        printer: printer.serial, three_mf_path: copy, plate_index: job.plate_index, ams_slots: amsSlots, ...(bedType ? { bed_type: bedType } : {}),
-      }, 40 * 60_000, signal);
-      if (!result.isError) return { ok: true };
-      const outcome = result.structured?.printOutcome;
-      return { ok: false, outcome: outcome === "not-sent" || outcome === "rejected" ? outcome : "unknown", message: String(result.structured?.message ?? result.text).replace(/^Error: /, "") };
-    } finally { fs.rmSync(copy, { force: true }); }
-  }
-
-  private setupQueue(): void {
-    const dir = (process.env.BAMBU_QUEUE_DIR ?? "").trim();
-    const dryingDir = (process.env.BAMBU_DRYING_DIR ?? "").trim();
-    let link: HomeAssistantLink | undefined;
-    if (dir || dryingDir) {
-      try {
-        const config = homeAssistantConfig(process.env);
-        if (config) link = new HomeAssistantLink(config, command => { void this.queue?.command(command); }, undefined, undefined, undefined,
-          () => { void this.queue?.publishAll(); void this.drying?.publishAll(); });
-      } catch (error) {
-        console.error(`[Print queue] Home Assistant is not connected: ${error instanceof Error ? error.message : "configuration error"}`);
-      }
-      this.queueHomeAssistant = link;
-    }
-    if (dryingDir) {
-      this.drying = new DryingController(new DryingStore(path.resolve(dryingDir)), {
-        printers: () => this.queuePrinters(),
-        read: async (printer, fresh) => {
-          const status = await this.readOwnTool("get_printer_status", { printer: printer.serial, detail: "full", ...(fresh ? { fresh: true } : {}) });
-          if (status.connected === false || !status.raw || typeof status.raw !== "object") throw new Error("The printer could not be read.");
-          return readPrinter(status.raw);
-        },
-        send: (printer, command) => this.dryingSend(printer, command),
-        ...(link ? { notify: notification => link!.notify(notification), publish: snapshot => link!.fire(DRYING_EVENT, snapshot, "AMS drying") } : {}),
-      });
-      link?.on(DRYING_COMMAND_EVENT, data => { void this.drying?.command(data); });
-    }
-    let share: QueueShare | undefined;
-    try { share = QueueShare.fromEnv(process.env); }
-    catch (error) { console.error(`[Print queue] Shared queue folder is not set up: ${error instanceof Error ? error.message : "configuration error"}`); }
-    // Home Assistant's event and the shared folder each get every snapshot; only the event counts as delivered.
-    const publish = link || share ? async (snapshot: Record<string, unknown>) => { share?.write(snapshot); return link ? link.publish(snapshot) : true; } : undefined;
-    if (dir) {
-      this.queue = new QueueDispatcher(new QueueStore(path.resolve(dir)), {
-        printers: () => this.queuePrinters(),
-        status: printer => this.queueLive(printer),
-        trays: printer => this.queueTrays(printer),
-        library: async () => libraryReels(await this.queueLibrary()),
-        print: (printer, job, slots, signal) => this.queuePrint(printer, job, slots, signal),
-        ...(publish ? { publish } : {}),
-        ...(link ? { notify: notification => link.notify(notification),
-          report: check => link.fire(TASK_CHECK_EVENT, { ...check }, "Print queue") } : {}),
-      });
-    }
-    this.queueTools = new QueueTools(this.queue, {
-      inspect: async (filePath, model, plateIndex) => {
-        const receipt = await this.readOwnTool("inspect_print_file", { file_path: filePath, bambu_model: model, plate_index: plateIndex });
-        const inspection = receipt.inspection ?? {};
-        const seconds = receipt.sliced?.estimate?.seconds, grams = receipt.sliced?.estimate?.grams;
-        return { sha256: String(inspection.sha256 ?? receipt.artifact?.sha256 ?? ""), nozzle_diameters: Array.isArray(inspection.nozzleDiameters) ? inspection.nozzleDiameters.map(Number) : [],
-          materials: Array.isArray(inspection.materials) ? inspection.materials.map(String) : [], bed_type: typeof inspection.bedType === "string" ? inspection.bedType : null,
-          filament_nozzles: Array.isArray(inspection.filamentNozzleIndices) ? inspection.filamentNozzleIndices.map(Number) : null,
-          nozzle_types: Array.isArray(inspection.nozzleTypes) ? inspection.nozzleTypes.map(String) : null,
-          nozzle_flows: Array.isArray(inspection.nozzleFlows) ? inspection.nozzleFlows.map(String) : null,
-          used_nozzles: Array.isArray(inspection.usedNozzleIndices) ? inspection.usedNozzleIndices.map(Number) : null,
-          minutes: typeof seconds === "number" ? Math.round(seconds / 60) : null, grams: typeof grams === "number" ? Math.round(grams * 10) / 10 : null };
-      },
-      filaments: async (filePath, plateIndex) => (await analyze3MFAmsRequirements(filePath, plateIndex)).filaments.map(filament => ({
-        position: filament.filamentPosition, tray_info_idx: filament.tray_info_idx ?? null, type: filament.type ?? null, color: queueRgb(filament.color) })),
-      filamentLabel: filament => {
-        const product = filament.type ?? "filament";
-        const named = filament.tray_info_idx && filament.color ? colourNames().spool(filament.tray_info_idx, filament.color) : undefined;
-        return named ? spoolName(product, named) : filament.color ? `${product} #${filament.color}` : product;
-      },
-      artifact: async (workspaceId, artifactId) => {
-        const found = await handleWorkspaceArtifactTool("workspace_artifact_info", { workspace_id: workspaceId, artifact_id: artifactId });
-        return { file_path: String(found.file_path), sha256: String(found.sha256), filename: String(found.filename) };
-      },
-      presetName: model => BAMBU_MODEL_PRESETS[model],
-      live: async printer => ({ ...(await this.queueLive(printer)), trays: await this.queueTrays(printer) }),
-      fitted: async printer => {
-        const status = await this.readOwnTool("get_printer_status", { printer: printer.serial, detail: "full", fresh: true });
-        if (status.connected === false || !status.raw || typeof status.raw !== "object") throw new Error("The printer could not be read.");
-        const nozzles = reportedNozzles(status.raw);
-        if (!nozzles.length) throw new Error("The printer reported no nozzles.");
-        return nozzles;
-      },
-      librarySpools: () => this.queueLibrary(),
-    }, () => this.queuePrinters());
   }
 
   /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
@@ -3034,8 +2891,7 @@ export class BambuPrinterMCPServer {
           AGENT_READINESS_TOOL,
           AGENT_GUIDE_TOOL,
           ...workspaceArtifactTools,
-          ...queueTools,
-          ...dryingTools,
+          ...this.extensions.flatMap(extension => extension.tools()),
           { name: "account_status", description: "Report whether a private cached Bambu account session exists; ready does not mean it was validated online.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
           { name: "account_login", description: "Start a short-lived local browser login; credentials and verification codes are entered only in that browser.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "The Bambu account region." } }, required: ["region"], additionalProperties: false } },
           { name: "account_setup_signing", description: "Explicitly issue or renew signing credentials. Automatic setup downloads one verified official package; supplied APK and private source files remain supported. Requires BAMBU_SIGNING_BOOTSTRAP_ENABLED=true and a private signing directory. Returns expiry; no secrets are accepted as arguments.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "Bambu region for issuance." }, method: { type: "string", enum: ["automatic", "apk", "files"], description: "Source method; omission preserves configured sources and otherwise selects automatic." } }, required: ["region"], additionalProperties: false } },
@@ -4304,26 +4160,18 @@ export class BambuPrinterMCPServer {
       extra.signal.throwIfAborted();
       const { name, arguments: requestedArgs } = request.params;
       const declared = await declaredArguments(name);
-      if (name === "list_configured_printers" || isQueueTool(name) || isDryingTool(name)
+      const extension = this.extensions.find(candidate => candidate.tools().some(tool => tool.name === name));
+      if (name === "list_configured_printers" || extension?.usesPrinters
         || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
         await syncAccountPrintersForCall(name, requestedArgs?.printer);
       }
-      // The queue names its printer itself; a queued job is not routed to one printer's connection arguments.
-      if (isDryingTool(name)) {
+      // An extension's tools name their printers themselves; they are not routed to one printer's connection arguments.
+      if (extension) {
         try {
-          const result = await handleDryingTool(this.drying, requestedArgs ?? {});
+          const result = await extension.handle(name, requestedArgs ?? {}, { signal: extra.signal });
           return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], structuredContent: result };
         } catch (error) {
-          const message = error instanceof DryingError ? error.message : `AMS drying could not do that: ${error instanceof Error ? error.message : String(error)}`;
-          return { isError: true, content: [{ type: "text" as const, text: message }], structuredContent: { status: "error", message, tool: name } };
-        }
-      }
-      if (isQueueTool(name)) {
-        try {
-          const result = await this.queueTools.handle(name, requestedArgs ?? {}, extra.signal);
-          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], structuredContent: result };
-        } catch (error) {
-          const message = error instanceof QueueError ? error.message : `The print queue could not do that: ${error instanceof Error ? error.message : String(error)}`;
+          const message = error instanceof Error ? error.message : String(error);
           return { isError: true, content: [{ type: "text" as const, text: message }], structuredContent: { status: "error", message, tool: name } };
         }
       }
@@ -6139,9 +5987,7 @@ export class BambuPrinterMCPServer {
     const deadline = setTimeout(() => process.exit(this.shutdownExitCode), 5_000);
     deadline.unref();
     try {
-      this.queue?.stop();
-      this.drying?.stop();
-      this.queueHomeAssistant?.stop();
+      for (const extension of this.extensions) extension.stop?.();
       // Revoke client requests before cleaning up process-owned resources.
       const protocol = await Promise.allSettled([this.server.close(), this.httpRuntime?.close()]);
       if (protocol.some(result => result.status === "rejected")) {
@@ -6188,15 +6034,7 @@ export class BambuPrinterMCPServer {
     } else {
       await this.startStdio();
     }
-    if (this.queue) {
-      const seconds = Number(process.env.BAMBU_QUEUE_POLL_SECONDS);
-      this.queue.start(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
-    }
-    if (this.drying) {
-      const seconds = Number(process.env.BAMBU_DRYING_POLL_SECONDS);
-      this.drying.start(Number.isFinite(seconds) && seconds > 0 ? seconds : 60);
-    }
-    this.queueHomeAssistant?.listen();
+    for (const extension of this.extensions) extension.start?.();
   }
 }
 
