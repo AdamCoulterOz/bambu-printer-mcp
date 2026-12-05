@@ -60,17 +60,17 @@ export const PAGES = [
   },
   {
     group: 'Guides',
-    route: 'guide/print-queue',
-    title: 'Print queue',
-    description: 'Queue sliced plates per printer; the queue asks you to prepare the printer, then checks and starts each print.',
-    sources: [{ file: 'README.md', heading: 'Print queue' }],
-  },
-  {
-    group: 'Guides',
     route: 'guide/ams',
     title: 'AMS setup',
     description: 'How AMS slots map to project filaments, including automatic, manual, and RFID matching.',
     sources: [{ file: 'README.md', heading: 'AMS (Automatic Material System) Setup' }],
+  },
+  {
+    group: 'Reference',
+    route: 'reference/embedding',
+    title: 'Embedding the server',
+    description: 'Run the server inside your own program and add tools and background work as extensions.',
+    sources: [{ file: 'README.md', heading: 'Embedding the server' }],
   },
   {
     group: 'Reference',

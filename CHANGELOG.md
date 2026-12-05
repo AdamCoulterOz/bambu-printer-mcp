@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `BAMBU_QUEUE_SHARE_DIR` writes each printer's queue snapshot to a shared folder as `<serial>.json` (group-readable, replaced atomically), for another app such as Home Assistant to read without the event link.
+- A host program can embed the server and add its own tools and background work as extensions (`new BambuPrinterMCPServer({ extensions })`, `ServerExtension` in `src/extensions.ts`). Extensions reach the printers through `callTool`, `readTool`, `printers()` and `sendAmsDrying`, which offers only AMS drying start and stop within the AMS limits. The print queue, `get_print_capabilities`, `printer_equipment`, `printer_maintenance`, automatic AMS drying and their Home Assistant link, added earlier in this unreleased cycle, moved out to such a host and are no longer part of this package.
 
 - The artifact store and Orca outbox can be lab-app shared folders: a root that is setgid `2770` for its share group, owned by the server or root, is accepted (others still may not write). When the outbox root is setgid, exports are checked against its own group, since each lab-app share has a separate group. Folders the server creates below the root stay `2750`.
 
@@ -12,23 +12,9 @@
 
 - Every printer on the signed-in Bambu account is now added to the server's printer list by itself, with its name, serial, model and current LAN access code from the account and its LAN address from its own cloud report. A printer added to or removed from the account needs no setting change. Printers set up by environment or `BAMBU_PRINTERS(_FILE)` keep their values. `list_configured_printers` shows each printer's `source` and any `account_error`. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.
 
-- Add automatic AMS drying for AMS 2 Pro and AMS HT units, enabled by `BAMBU_DRYING_DIR`. Each unit is `off`, `full` (a recipe cycle when it stays humid, at most daily) or `keep_dry` (low-temperature heating whenever absolute humidity is above a set point in g/m³). It heats only while the printer is idle and every loaded spool is a known Bambu RFID filament. It never retries an uncertain start and never stops drying someone else started. It watches how well each run dries the AMS, asks for the desiccant to be replaced when runs stop working, and checks the new desiccant afterwards. New tool `ams_drying`; Home Assistant events `bambu_lab_ams_drying` and `bambu_lab_ams_drying_command`. Signed controls now accept `ams_filament_drying` within the AMS temperature and duration limits.
-
-- A print queue task ticked in Home Assistant is now checked: a filament step against what is loaded, maintenance is marked done, and ticking the last setup step confirms the print like the Ready button. Results go back as `bambu_lab_print_queue_task_check`.
-
 - Compact `get_printer_status` output is now shorter: it is sent as one-line JSON instead of indented JSON, and empty external spool holders (no material reported) are left out of `slots`. On an X2D this roughly halves the text an agent reads per status check. `detail: "full"` is unchanged.
 
 - Signed controls now work with a printer whose certificate is issued directly by Bambu's older root (an A1, issued by `BBL CA`). That root carries no key usage extension, which strict verification refused. When the certificate lacking it is one of the configured device trust certificates, not one the printer sent, the chain is verified again without strict mode; signature, path, date, critical-extension and serial checks still apply. A failed printer certificate check now also says OpenSSL's reason and the issuer.
-
-- Each queue snapshot published to Home Assistant now lists every queued job in order (`job_list`), so Home Assistant can show all printers' queues as one list.
-
-- Home Assistant queue commands (`bambu_lab_print_queue_command`) must now carry the `revision` of the queue snapshot they answer, the same way a phone notification button carries its request. Each published snapshot has a `revision`. A command with a missing, old or unknown one does nothing, tells the person why (the queue changed after Home Assistant was last updated, or the button was for an earlier view) and publishes the current queue again. This needs the matching ha-bambulab change; an older integration's buttons are refused. A button on a replaced notification now answers that it is no longer current instead of staying silent.
-
-- `queue_add` and a `queue_edit` file replacement now refuse a plate sliced for a nozzle material or flow variant the printer does not have fitted, and refuse when the printer cannot be read for that check, so a job that could not start is turned away when it is added. A cloud print task describes an external spool as Bambu Studio does, and a refused cloud request repeats the cloud's own message.
-
-- Add a print queue for each configured printer, enabled by `BAMBU_QUEUE_DIR`. `queue_add` queues sliced plates with a quantity each, from one or many projects, after inspecting every plate for the target printer; the printer need not be set up for the job yet. When a job reaches the front the queue lists what to clear, fit and load, notifies the person through Home Assistant (`BAMBU_QUEUE_HA_URL`, `BAMBU_QUEUE_HA_TOKEN_FILE`, `BAMBU_QUEUE_HA_NOTIFY`), and after they confirm it matches the job's filaments to the loaded trays and starts the print through `print_3mf`'s fresh checks. Failed and uncertain prints stop the queue for a person; nothing is retried automatically. New tools: `queue_add`, `queue_list`, `queue_edit`, `queue_confirm_ready` and `queue_control`. Queue status includes the printer's own state, and shows `printer_busy` when the printer is running a print the queue did not start.
-
-- Add `get_print_capabilities`, which tells an agent what each printer can print and what the person owns: model limits, slicer preset names, recorded hotends, plates and accessories (`printer_equipment`), loaded filaments, and the whole account filament library. Add `printer_maintenance`, a per-printer schedule whose due tasks join the queue's setup steps.
 
 - Let one server control several printers. List extra printers in `BAMBU_PRINTERS` or `BAMBU_PRINTERS_FILE` (access codes from a file or environment variable), pick one with the new `printer` argument on every printer tool, and see them with `list_configured_printers`. The configured printer stays the default, and calls without `printer` behave as before.
 

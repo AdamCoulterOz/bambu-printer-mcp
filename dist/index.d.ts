@@ -1,5 +1,23 @@
 #!/usr/bin/env node
+import type { ServerOptions } from "./extensions.js";
+export type { ServerExtension, ServerOptions } from "./extensions.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { type ColourNames } from "./counterpart/filaments.js";
+export declare const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string>;
+/** Bambu Studio's own colour names for its filaments, read once from the configured slicer's profiles. */
+export declare function colourNames(): ColourNames;
+/** A start or stop for one AMS unit's drying, as `sendAmsDrying` takes it. */
+export type AmsDryingRequest = {
+    ams_id: number;
+    action: "stop";
+} | {
+    ams_id: number;
+    action: "start";
+    temp_c: number;
+    hours: number;
+};
+/** The printer's ams_filament_drying command for a request, refused outside the AMS limits. */
+export declare function amsDryingCommand(request: AmsDryingRequest): Record<string, unknown>;
 export declare class BambuPrinterMCPServer {
     private server;
     private bambu;
@@ -12,14 +30,11 @@ export declare class BambuPrinterMCPServer {
     private stlManipulator;
     private readonly runtimeConfig;
     private httpRuntime?;
-    private queue?;
-    private queueHomeAssistant?;
-    private queueTools;
-    private drying?;
+    private readonly extensions;
     private shuttingDown;
     private shutdownExitCode;
     private readonly confirmationTimeoutMs;
-    constructor();
+    constructor(options?: ServerOptions);
     /**
      * The print queue reaches printers only through this server's own tools, as
      * any client does, so a queued print passes the same inspection and fresh
@@ -27,21 +42,28 @@ export declare class BambuPrinterMCPServer {
      * that needs a person's confirmation fails instead of being answered here.
      */
     private internalClient;
-    private callOwnTool;
-    private readOwnTool;
-    private queuePrinters;
-    private libraryCache;
-    private queueLibrary;
-    private queueLive;
+    callTool(name: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{
+        isError: boolean;
+        text: string;
+        structured: Record<string, any> | undefined;
+    }>;
+    readTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>>;
+    /** The printers this server controls, by name, serial and model. */
+    printers(): Array<{
+        name: string;
+        serial: string;
+        model: string;
+    }>;
     /**
-     * Sends one AMS drying command for the drying controller, over the route other controls use:
-     * signed controls when they are selected, the native X2D route when it is installed, otherwise
-     * the direct MQTT connection.
+     * Starts or stops AMS drying on a configured printer, for a host that embeds
+     * this server and runs drying itself. Only this command is offered, within the
+     * AMS limits the signed route enforces (45-65 °C, or 85 °C for an AMS HT; 1-24
+     * hours); print starts, heating and resume stay behind their checked tools. It
+     * goes over the route other controls use: signed controls when selected, the
+     * native X2D route when installed, otherwise direct MQTT. Resolves once the
+     * printer's broker accepted it.
      */
-    private dryingSend;
-    private queueTrays;
-    private queuePrint;
-    private setupQueue;
+    sendAmsDrying(serial: string, request: AmsDryingRequest): Promise<void>;
     /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
     private createProtocolServer;
     /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */
