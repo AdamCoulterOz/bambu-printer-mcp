@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With `BAMBU_SIGNING_AUTO_RENEW=true`, valid signing files that an operator placed in the signing folder (with no managed generation) are used as they are again. Before, every signed request was refused with `SIGNING_MANAGED_SOURCE_UNAVAILABLE`, because the server tried to renew them and had nothing to renew from. It now only warns when such files expire within 7 days; files that are missing or invalid are still refused.
+
 - A host that embeds the server can keep some of its tools, prompts and resources off its endpoint (`hiddenTools`, `hiddenPrompts`, `hiddenResources` in `ServerOptions`) and replace its instructions to clients (`instructions`). Hidden items are left out of the lists, `get_agent_guide`'s topics and its task index, and are refused for clients; the host still reaches them through `callTool` and `readTool`.
 
 - With printers coming only from the Bambu account, `get_agent_readiness` now counts the default printer's address, serial, access code and model from the account instead of reporting them missing, and refreshes the account's printer list first. The `printer://` status, files and HMS resources list and read the account's default printer. The `remote_*` camera and file tools take an optional `printer` (or `bambu_serial`) and otherwise use the default printer, so `remote_camera_snapshot` works without a serial in the environment.

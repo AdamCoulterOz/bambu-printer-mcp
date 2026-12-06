@@ -354,11 +354,19 @@ export async function ensureManagedSigningCredentialsForTest(options, dependenci
     let validUntil = 0;
     try {
         const dir = await resolveSigningDirectory(options.directory);
-        if (dir === options.directory)
-            throw new Error('No managed generation');
         const [key, chain, crl] = await Promise.all(['slicer_key.pem', 'slicer_cert.pem', 'slicer_crl.pem'].map(name => readPrivate(join(dir, name))));
         const current = await validateAppMaterial(key, chain, crl, dependencies.clock(), dependencies.appPin);
         validUntil = current.expiresAt;
+        if (dir === options.directory) {
+            // Operator-placed files with no managed source: keep using them while they are valid.
+            // Only an operator bootstrap can turn them into a managed generation.
+            if (!options.bootstrapFile) {
+                if (validUntil - dependencies.clock() <= 7 * 86400000)
+                    process.stderr.write('Signing credentials expire within 7 days and cannot renew: there is no managed source. Run account_setup_signing or replace the files.\n');
+                return;
+            }
+            throw new Error('No managed generation');
+        }
         if (validUntil - dependencies.clock() > 7 * 86400000)
             return;
     }
