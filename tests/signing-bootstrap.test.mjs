@@ -162,6 +162,22 @@ test('managed source follows the active generation through on-demand renewal', a
   assert.equal(await readFile(join(second, 'source-wrapping-cert.pem'), 'utf8'), await readFile(join(f.dir, 'wrap.pem'), 'utf8'));
 });
 
+test('valid operator-placed files without a managed source stay usable under automatic renewal', async t => {
+  const { provisionSigningCredentialsForTest, ensureManagedSigningCredentialsForTest } = await import('../dist/signing/bootstrap.js');
+  const f = await issuanceFixture(t); let calls = 0;
+  const deps = { ...f.pins, request: url => { calls++; return fakeIssuance(f, url); } };
+  await provisionSigningCredentialsForTest(f.options, false, deps);
+  const generation = await resolveSigningDirectory(f.dir);
+  const plain = await fixture(t);
+  for (const name of ['slicer_key.pem', 'slicer_cert.pem', 'slicer_crl.pem']) await writeFile(join(plain, name), await readFile(join(generation, name)), { mode: 0o600 });
+  calls = 0;
+  await ensureManagedSigningCredentialsForTest({ directory: plain, region: 'global' }, deps);
+  assert.equal(calls, 0);
+  assert.equal(await resolveSigningDirectory(plain), plain);
+  await rm(join(plain, 'slicer_crl.pem'));
+  await assert.rejects(ensureManagedSigningCredentialsForTest({ directory: plain, region: 'global' }, deps), /SIGNING_MANAGED_SOURCE_UNAVAILABLE/);
+});
+
 test('cancellation during issuance keeps the prior generation unchanged', async t => {
   const { provisionSigningCredentialsForTest } = await import('../dist/signing/bootstrap.js');
   const f = await issuanceFixture(t), controller = new AbortController();
