@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Which nozzle is the main one is now a fact of each printer model, kept in one place (`src/printers/nozzle-layout.ts`, from the slicer's machine presets): the right nozzle on the H2D, H2D Pro and H2C, and the left, direct-drive nozzle on the X2D, whose right nozzle is a Bowden auxiliary. The filament inventory's `physical_extruder.role` follows it, so an X2D's left external spool (254) reads `main` and its right one (255) `deputy`; positions and tray numbers are unchanged. An AMS tray on a two-nozzle printer now also reports `physical_extruder`, read from the nozzle its unit says it is plugged into, and the compact status gives each nozzle's `role`. A host can import `nozzleLayout`, `physicalExtruder`, `externalTrayExtruder` and `amsFeedExtruders` from that module.
+
 - A host that embeds the server now gets the pictures a tool returns: `callTool`'s result has `images` (base64 data with its MIME type), so a host can show a `remote_camera_snapshot` frame or a cover image. Before, only the text and structured result came back and the picture was dropped.
 
 - With `BAMBU_SIGNING_AUTO_RENEW=true`, valid signing files that an operator placed in the signing folder (with no managed generation) are used as they are again. Before, every signed request was refused with `SIGNING_MANAGED_SOURCE_UNAVAILABLE`, because the server tried to renew them and had nothing to renew from. It now only warns when such files expire within 7 days; files that are missing or invalid are still refused.

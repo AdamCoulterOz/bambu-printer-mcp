@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { compactPrinterStatus } from './printers/compact-status.js';
+import { amsFeedExtruders, externalTrayExtruder, physicalExtruder } from './printers/nozzle-layout.js';
 import { matchFilamentLibrary, unifyFilamentInventory } from './filament-library.js';
 import { workspaceArtifactTools, handleWorkspaceArtifactTool, WorkspaceArtifactError } from "./workspace-artifacts.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -539,6 +540,8 @@ function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter, f
     const trays = [];
     const amsArray = Array.isArray(rawAms?.ams) ? [...rawAms.ams] : [];
     const raw = status?.raw ?? status;
+    const layoutModel = bambuModel ?? status?.model;
+    const feeds = fullInventory ? amsFeedExtruders(layoutModel, raw) : new Map();
     if (fullInventory) {
         const external = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
         if (external.length)
@@ -588,14 +591,14 @@ function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter, f
             const occupancy = reportedMaterial ? "reported_loaded" : "unknown";
             const nominal = bounded(tray?.tray_weight, 100000);
             const remaining = bounded(tray?.remain_g, 100000);
-            const dual = ["h2d", "h2dpro", "h2c", "x2d"].includes(String(bambuModel ?? status?.model ?? "").toLowerCase().replace(/[ _-]/g, ""));
             trays.push({
                 ...(fullInventory ? {
                     source: external ? "external" : "ams",
                     occupancy,
-                    physical_extruder: external && dual && (slot === 255 || slot === 254)
-                        ? slot === 255 ? { index: 0, position: "right", role: "main" } : { index: 1, position: "left", role: "deputy" }
-                        : null,
+                    // The nozzle this tray feeds on a two-nozzle printer: an external holder's own, or the one its AMS unit is plugged into.
+                    physical_extruder: slot === null ? null
+                        : external ? externalTrayExtruder(layoutModel, slot)
+                            : feeds.has(slot) ? physicalExtruder(layoutModel, feeds.get(slot)) : null,
                     tag_uid: identifier(tray?.tag_uid), tray_uuid: identifier(tray?.tray_uuid),
                     nominal_weight_g: nominal, remaining_weight_g: remaining,
                     weight_provenance: { nominal: nominal === null ? null : "tray_weight", remaining: remaining === null ? null : "remain_g" },
@@ -2893,7 +2896,7 @@ export class BambuPrinterMCPServer {
                                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm for auto-slicing (default: 0.4)." },
                                 nozzle_diameters: { type: "array", minItems: 1, maxItems: 2, items: { type: "number", enum: [0.2, 0.4, 0.6, 0.8] }, description: "Complete per-nozzle diameters for pre-sliced jobs, e.g. [0.4, 0.6]. Omit to verify file metadata against every reported nozzle; cannot combine with nozzle_diameter." },
                                 use_ams: { type: "boolean", description: "Whether to use the AMS; defaults to auto-detect from the 3MF mapping." },
-                                ams_mapping: { type: "array", description: "AMS slot mapping array used by both local MCP printing and FULU PrintParams. Same tray values as print_3mf: 254 = external spool; on dual-nozzle printers 254 = left/deputy nozzle external and 255 = right/main nozzle external.", items: { type: "number" } },
+                                ams_mapping: { type: "array", description: "AMS slot mapping array used by both local MCP printing and FULU PrintParams. Same tray values as print_3mf: 254 = external spool; on dual-nozzle printers 254 = left nozzle external and 255 = right nozzle external.", items: { type: "number" } },
                                 ams_slots: { type: "array", description: "Per-used-filament AMS slot list, matching the local LAN print path (254/255 external spool rules as in print_3mf).", items: { type: "number" } },
                                 ams_mapping_bridge: { type: "string", description: "Raw JSON string override for FULU PrintParams ams_mapping when the automatic array is not enough." },
                                 ams_mapping2: { type: "string", description: "Raw JSON string for FULU PrintParams ams_mapping2, matching OrcaSlicer-bambulab's v1 AMS mapping field." },
@@ -3339,12 +3342,12 @@ export class BambuPrinterMCPServer {
                                 use_ams: { type: "boolean", description: "Whether to use the AMS (default: auto-detect from 3MF)" },
                                 ams_mapping: {
                                     type: "array",
-                                    description: "Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
+                                    description: "Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT nozzle external spool and 255 the RIGHT nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
                                     items: { type: "number" }
                                 },
                                 ams_slots: {
                                     type: "array",
-                                    description: "Preferred AMS input: one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
+                                    description: "Preferred AMS input: one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left nozzle external, 255 = right nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
                                     items: { type: "number" }
                                 },
                                 auto_match_ams: {

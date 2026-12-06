@@ -1,6 +1,6 @@
 export function describeAmsTrayRange(options = {}) {
     return options.dualNozzle
-        ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
+        ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left nozzle external) or 255 (right nozzle external)"
         : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
 }
 export function normalizeBridgeAmsTrayValue(value, label, options = {}) {

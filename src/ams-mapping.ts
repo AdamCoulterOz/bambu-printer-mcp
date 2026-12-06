@@ -1,11 +1,11 @@
-/** Tray-value options. `dualNozzle` admits 255, the right/main nozzle external spool that
- * dual-nozzle printers report beside the left/deputy external spool 254 (Bambu Studio
+/** Tray-value options. `dualNozzle` admits 255, the right nozzle external spool that
+ * dual-nozzle printers report beside the left nozzle external spool 254 (Bambu Studio
  * VIRTUAL_TRAY_MAIN_ID / VIRTUAL_TRAY_DEPUTY_ID). Single-nozzle printers keep 254 only. */
 export interface AmsTrayValueOptions { dualNozzle?: boolean }
 
 export function describeAmsTrayRange(options: AmsTrayValueOptions = {}): string {
   return options.dualNozzle
-    ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
+    ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left nozzle external) or 255 (right nozzle external)"
     : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
 }
 

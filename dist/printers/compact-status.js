@@ -1,4 +1,5 @@
 import { finiteNumber, hmsCode } from '../safety/printer-state.js';
+import { physicalExtruder } from './nozzle-layout.js';
 /** Allowlisted monitoring data; missing telemetry stays null. Never use for print authorization. */
 export function compactPrinterStatus(status, fresh) {
     const raw = status?.raw && typeof status.raw === 'object' ? status.raw : {};
@@ -17,14 +18,16 @@ export function compactPrinterStatus(status, fresh) {
     const packedTemp = integer(active?.temp);
     const packedChamber = integer(raw.device?.ctc?.info?.temp);
     const model = safeText(status?.model, /^[A-Za-z0-9_-]{1,32}$/);
-    const dual = typeof model === 'string' && ['x2d', 'h2d', 'h2dpro', 'h2c'].includes(model.toLowerCase().replace(/[_-]/g, ''));
     const nozzleInfo = [];
-    if (dual && Array.isArray(extruders?.info)) {
+    if (Array.isArray(extruders?.info)) {
         for (const index of [0, 1]) {
+            const nozzle = physicalExtruder(model, index);
+            if (!nozzle)
+                continue;
             const matches = extruders.info.filter((v) => integer(v?.id, 255) === index);
             const temp = matches.length === 1 ? integer(matches[0]?.temp) : null;
             if (temp !== null)
-                nozzleInfo.push({ index, position: index === 0 ? 'right' : 'left', actual: temp & 0xffff, target: temp >>> 16 });
+                nozzleInfo.push({ ...nozzle, actual: temp & 0xffff, target: temp >>> 16 });
         }
     }
     const temps = {

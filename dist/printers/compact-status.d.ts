@@ -22,6 +22,7 @@ export declare function compactPrinterStatus(status: any, fresh: boolean): {
         nozzles: {
             index: number;
             position: "right" | "left";
+            role: "main" | "deputy";
             actual: number;
             target: number;
         }[];

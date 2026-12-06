@@ -364,8 +364,8 @@ function trayRange(value, label) {
     return number;
 }
 /** Dual-nozzle printers report one virtual external slot per nozzle, numbered as Bambu
- * Studio does (VIRTUAL_TRAY_MAIN_ID 255 = right/main nozzle, VIRTUAL_TRAY_DEPUTY_ID 254 =
- * left/deputy nozzle), so the requested tray selects its slot. Single-nozzle printers keep
+ * Studio does (VIRTUAL_TRAY_MAIN_ID 255 = right nozzle, VIRTUAL_TRAY_DEPUTY_ID 254 =
+ * left nozzle), so the requested tray selects its slot. Single-nozzle printers keep
  * requiring exactly one external slot report, then the legacy vt_tray field. */
 function externalTray(raw, trayIndex, model) {
     const slots = raw.vir_slot;
@@ -469,7 +469,7 @@ export function validatePrinterState(status, requirements) {
     if (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length)) {
         const materials = requirements.materials ?? [];
         const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
-        // 255 is the right/main nozzle external spool only on dual-nozzle printers.
+        // 255 is the right nozzle external spool only on dual-nozzle printers.
         const dualNozzle = isDualNozzleModel(model);
         const maxTray = dualNozzle ? 255 : 254;
         if (!positions.length)

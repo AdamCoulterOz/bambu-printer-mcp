@@ -144,7 +144,7 @@ function amsTray(raw, amsId, slotId) {
     const trays = Array.isArray(unit?.tray) ? unit.tray : [];
     return trays.find((candidate, index) => (finiteNumber(candidate?.id) ?? index) === slotId);
 }
-/** The external spool's report: per-nozzle vir_slot entries (254 deputy/left, 255 main/right), else legacy vt_tray. */
+/** The external spool's report: per-nozzle vir_slot entries (254 left, 255 right), else legacy vt_tray. */
 function externalTray(raw, id) {
     if (Array.isArray(raw.vir_slot)) {
         const slot = raw.vir_slot.find((entry) => finiteNumber(entry?.id) === id) ?? (raw.vir_slot.length === 1 ? raw.vir_slot[0] : undefined);
