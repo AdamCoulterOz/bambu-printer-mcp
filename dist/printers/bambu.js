@@ -1242,8 +1242,8 @@ export class BambuImplementation {
         // `plate_N.json.filament_ids` -- and expand to a full project-level
         // array here. `amsMapping` is the raw escape hatch (takes precedence
         // when both are supplied).
-        // Dual-nozzle printers address two external spools: 254 feeds the left/deputy
-        // nozzle and 255 the right/main nozzle (Bambu Studio VIRTUAL_TRAY_DEPUTY_ID /
+        // Dual-nozzle printers address two external spools: 254 feeds the left
+        // nozzle and 255 the right nozzle (Bambu Studio VIRTUAL_TRAY_DEPUTY_ID /
         // VIRTUAL_TRAY_MAIN_ID). Single-nozzle printers keep 254 as the only external tray.
         const dualNozzle = isDualNozzleModel(model);
         const externalTrays = dualNozzle ? [254, 255] : [254];

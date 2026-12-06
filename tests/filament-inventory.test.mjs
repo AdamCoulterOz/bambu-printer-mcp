@@ -135,7 +135,15 @@ test("inventory reports AMS HT and both external holders without conflating roll
   const { inventory } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, args: { bambu_model: "x2d" } });
   assert.deepEqual(inventory.trays.map(x => x.slot), [6, 128, 255, 254]);
   assert.deepEqual(inventory.trays.map(x => x.source), ["ams", "ams", "external", "external"]);
-  assert.deepEqual(inventory.trays.slice(2).map(x => x.physical_extruder), [{ index: 0, position: "right", role: "main" }, { index: 1, position: "left", role: "deputy" }]);
+  // On the X2D the left nozzle is the main one; the tray numbers still follow the printer's nozzle numbers.
+  assert.deepEqual(inventory.trays.slice(2).map(x => x.physical_extruder), [{ index: 0, position: "right", role: "deputy" }, { index: 1, position: "left", role: "main" }]);
+  assert.deepEqual(inventory.trays.slice(0, 2).map(x => x.physical_extruder), [null, null], "a unit that does not say where it is plugged in feeds no known nozzle");
+  const plugged = structuredClone(status);
+  plugged.raw.ams.ams[0].info = "11002103"; plugged.raw.ams.ams[1].info = "10002004";
+  const { inventory: wired } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status: plugged, args: { bambu_model: "x2d" } });
+  assert.deepEqual(wired.trays.slice(0, 2).map(x => x.physical_extruder), [{ index: 1, position: "left", role: "main" }, { index: 0, position: "right", role: "deputy" }]);
+  const { inventory: h2d } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status: { ...plugged, model: "H2D" }, args: { bambu_model: "h2d" } });
+  assert.deepEqual(h2d.trays.map(x => x.physical_extruder?.role), ["deputy", "main", "main", "deputy"]);
   assert.deepEqual(inventory.trays.slice(0, 2).map(x => x.tray_uuid), ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"]);
   assert.equal(inventory.trays[0].remain_percent, 0);
   assert.equal(inventory.trays[0].remaining_weight_g, 0);

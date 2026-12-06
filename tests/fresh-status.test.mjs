@@ -179,7 +179,7 @@ test('compact view never invents fresh evidence, temperatures or empty errors fr
   const packed=compactPrinterStatus({connected:true,status:'RUNNING',raw:{device:{extruder:{state:16,info:[{id:1,temp:(220*65536)+195}]},ctc:{info:{temp:(50*65536)+38}}}}},false);
   assert.deepEqual(packed.temperatures.nozzle,{actual:195,target:220});assert.equal(packed.temperatures.chamber,38);
   const dual=compactPrinterStatus({connected:true,status:'RUNNING',model:'X2D',raw:{device:{extruder:{state:0,info:[{id:0,temp:220*65536+200},{id:1,temp:210*65536+190}]}}}},false);
-  assert.deepEqual(dual.temperatures.nozzles,[{index:0,position:'right',actual:200,target:220},{index:1,position:'left',actual:190,target:210}]);
+  assert.deepEqual(dual.temperatures.nozzles,[{index:0,position:'right',role:'deputy',actual:200,target:220},{index:1,position:'left',role:'main',actual:190,target:210}]);
   assert.equal(compactPrinterStatus({connected:false,status:'error'},false).state,'ERROR');
   const emptyExternal=compactPrinterStatus({connected:true,status:'IDLE',raw:{vir_slot:[{id:'254',tray_type:'',remain:0},{id:'255',tray_type:'PLA',tray_color:'000000FF',remain:0}]}},false);
   assert.deepEqual(emptyExternal.slots.map(s=>s.tray_id),[255]);assert.equal(emptyExternal.slots_truncated,false);
