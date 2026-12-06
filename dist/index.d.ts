@@ -18,6 +18,18 @@ export type AmsDryingRequest = {
 };
 /** The printer's ams_filament_drying command for a request, refused outside the AMS limits. */
 export declare function amsDryingCommand(request: AmsDryingRequest): Record<string, unknown>;
+/** What `callTool` gives an embedding host: the tool's first text, its structured result and any pictures it returned. */
+export interface EmbeddedToolResult {
+    isError: boolean;
+    text: string;
+    structured: Record<string, any> | undefined;
+    /** Image content items in order (a camera frame, a cover image), as base64 with their MIME type. */
+    images: Array<{
+        data: string;
+        mimeType: string;
+    }>;
+}
+export declare function embeddedToolResult(result: Record<string, unknown>): EmbeddedToolResult;
 export declare class BambuPrinterMCPServer {
     private server;
     private bambu;
@@ -46,11 +58,7 @@ export declare class BambuPrinterMCPServer {
      * that needs a person's confirmation fails instead of being answered here.
      */
     private internalClient;
-    callTool(name: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<{
-        isError: boolean;
-        text: string;
-        structured: Record<string, any> | undefined;
-    }>;
+    callTool(name: string, args: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<EmbeddedToolResult>;
     readTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>>;
     /** The printers this server controls, by name, serial and model. */
     printers(): Array<{

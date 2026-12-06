@@ -1342,6 +1342,12 @@ export function amsDryingCommand(request) {
         throw new Error("hours must be a whole number from 1 to 24.");
     return { command: "ams_filament_drying", ams_id: ams, temp: request.temp_c, cooling_temp: 45, duration: request.hours, humidity: 0, mode: 1, rotate_tray: false, filament: "", close_power_conflict: false };
 }
+export function embeddedToolResult(result) {
+    const content = Array.isArray(result.content) ? result.content : [];
+    return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
+        structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent : undefined,
+        images: content.flatMap(entry => entry.type === "image" && typeof entry.data === "string" && typeof entry.mimeType === "string" ? [{ data: entry.data, mimeType: entry.mimeType }] : []) };
+}
 export class BambuPrinterMCPServer {
     constructor(options = {}) {
         this.cad = new CadEngine({ outputRoots: [TEMP_DIR, ...(process.env.CAD_OUTPUT_DIRS?.split(path.delimiter).filter(Boolean) ?? [])] });
@@ -1399,9 +1405,7 @@ export class BambuPrinterMCPServer {
             return client;
         })());
         const result = await (await this.internalClient).callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs, ...(signal ? { signal } : {}) });
-        const content = Array.isArray(result.content) ? result.content : [];
-        return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
-            structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent : undefined };
+        return embeddedToolResult(result);
     }
     async readTool(name, args) {
         const result = await this.callTool(name, args);

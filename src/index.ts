@@ -1618,6 +1618,22 @@ export function amsDryingCommand(request: AmsDryingRequest): Record<string, unkn
   return { command: "ams_filament_drying", ams_id: ams, temp: request.temp_c, cooling_temp: 45, duration: request.hours, humidity: 0, mode: 1, rotate_tray: false, filament: "", close_power_conflict: false };
 }
 
+/** What `callTool` gives an embedding host: the tool's first text, its structured result and any pictures it returned. */
+export interface EmbeddedToolResult {
+  isError: boolean;
+  text: string;
+  structured: Record<string, any> | undefined;
+  /** Image content items in order (a camera frame, a cover image), as base64 with their MIME type. */
+  images: Array<{ data: string; mimeType: string }>;
+}
+
+export function embeddedToolResult(result: Record<string, unknown>): EmbeddedToolResult {
+  const content = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string; data?: unknown; mimeType?: unknown }> : [];
+  return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
+    structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent as Record<string, any> : undefined,
+    images: content.flatMap(entry => entry.type === "image" && typeof entry.data === "string" && typeof entry.mimeType === "string" ? [{ data: entry.data, mimeType: entry.mimeType }] : []) };
+}
+
 export class BambuPrinterMCPServer {
   private server: Server;
   private bambu: BambuImplementation;
@@ -1687,7 +1703,7 @@ export class BambuPrinterMCPServer {
    * that needs a person's confirmation fails instead of being answered here.
    */
   private internalClient: Promise<Client> | undefined;
-  async callTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structured: Record<string, any> | undefined }> {
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<EmbeddedToolResult> {
     this.internalClient ??= (async () => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       await this.createProtocolServer(true).connect(serverSide);
@@ -1696,9 +1712,7 @@ export class BambuPrinterMCPServer {
       return client;
     })();
     const result = await (await this.internalClient).callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs, ...(signal ? { signal } : {}) });
-    const content = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string }> : [];
-    return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
-      structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent as Record<string, any> : undefined };
+    return embeddedToolResult(result);
   }
   async readTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
     const result = await this.callTool(name, args);

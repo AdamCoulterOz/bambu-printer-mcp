@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A host that embeds the server now gets the pictures a tool returns: `callTool`'s result has `images` (base64 data with its MIME type), so a host can show a `remote_camera_snapshot` frame or a cover image. Before, only the text and structured result came back and the picture was dropped.
+
 - With `BAMBU_SIGNING_AUTO_RENEW=true`, valid signing files that an operator placed in the signing folder (with no managed generation) are used as they are again. Before, every signed request was refused with `SIGNING_MANAGED_SOURCE_UNAVAILABLE`, because the server tried to renew them and had nothing to renew from. It now only warns when such files expire within 7 days; files that are missing or invalid are still refused.
 
 - A host that embeds the server can keep some of its tools, prompts and resources off its endpoint (`hiddenTools`, `hiddenPrompts`, `hiddenResources` in `ServerOptions`) and replace its instructions to clients (`instructions`). Hidden items are left out of the lists, `get_agent_guide`'s topics and its task index, and are refused for clients; the host still reaches them through `callTool` and `readTool`.

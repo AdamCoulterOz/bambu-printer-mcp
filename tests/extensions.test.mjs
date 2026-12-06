@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { amsDryingCommand } from '../dist/index.js';
+import { amsDryingCommand, embeddedToolResult } from '../dist/index.js';
 
 const entry = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
 const preload = fileURLToPath(new URL('./fixtures/inspection-no-network.mjs', import.meta.url));
@@ -126,4 +126,12 @@ test('sendAmsDrying builds only drying commands, within the AMS limits', () => {
     { ams_id: 136, action: 'stop' },
     { ams_id: 0, action: 'resume' },
   ]) assert.throws(() => amsDryingCommand(bad), undefined, JSON.stringify(bad));
+});
+
+test('an embedding host gets the pictures a tool returns', () => {
+  const frame = embeddedToolResult({ content: [{ type: 'image', data: 'AAEC', mimeType: 'image/jpeg' }] });
+  assert.deepEqual(frame, { isError: false, text: '', structured: undefined, images: [{ data: 'AAEC', mimeType: 'image/jpeg' }] });
+  const mixed = embeddedToolResult({ isError: true, structuredContent: { a: 1 },
+    content: [{ type: 'text', text: 'note' }, { type: 'image', data: 7, mimeType: 'image/png' }, { type: 'image', data: 'Zg==', mimeType: 'image/png' }] });
+  assert.deepEqual(mixed, { isError: true, text: 'note', structured: { a: 1 }, images: [{ data: 'Zg==', mimeType: 'image/png' }] });
 });
