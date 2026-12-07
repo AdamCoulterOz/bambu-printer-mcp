@@ -408,12 +408,13 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   const startupStarts=lines.flatMap((line,index)=>/^\s*;\s*EXECUTABLE_BLOCK_START\s*$/i.test(line)?[index]:[]);
   const startupEnds=lines.flatMap((line,index)=>/^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(line)?[index]:[]);
   const h2cStartup=(index:number)=>model==='h2c' && !depositionStarted && startupStarts.length===1 && startupEnds.length===1 && index>startupStarts[0] && index<startupEnds[0];
-  const heat=(component:'nozzle'|'bed'|'chamber',value:number,position?:number,allMaterials=false,startupPurge=false)=>{
-    // A filament command (a load, a flush) with no one filament known to be active acts on one of the filaments
-    // this plate prints with, so those are its candidates; a project filament the plate never uses is not one.
-    // Without the plate's list, every project filament is. A heater addressed as a physical nozzle (allMaterials)
-    // says nothing about what is in that nozzle, so it stays checked against every project filament.
-    const affected=allMaterials ? materials.map((_,index)=>index) : position===undefined ? selectedFilamentIds ?? materials.map((_,index)=>index) : [requirePosition(position)];
+  const heat=(component:'nozzle'|'bed'|'chamber',value:number,position?:number,allMaterials=false,startupPurge=false,filamentChange=false)=>{
+    // A heat with no one filament known to be in the nozzle is checked against every project filament. The one
+    // exception is the vendor filament-change flush (filamentChange): it acts on a filament this plate is changing
+    // from or to, so when the plate lists its filaments only those are candidates. A project filament the plate
+    // never uses is not one of them.
+    const everything=materials.map((_,index)=>index);
+    const affected=allMaterials ? everything : position===undefined ? (filamentChange ? selectedFilamentIds ?? everything : everything) : [requirePosition(position)];
     if(component==='nozzle' && startupPurge) validateStartupPurgeTemperature(value,model,affected.map(index=>materials[index]));
     else validateTemperature(component,value,model,affected.map(index=>materials[index]));
     // Candidate materials constrain heat, but only plate metadata and explicit
@@ -573,7 +574,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         const position=code==='M620.10' && args.get('A')===1 ? pending ?? active : code==='M620.10' && args.get('A')===0 ? active : undefined;
         // Setup commands are thermal-affecting too. Startup placement or a P
         // target cannot establish a bounded purge, so no elevated PLA allowance.
-        for(const key of code==='M620.10'?['T','P']:['T']) if(args.has(key)) heat('nozzle',args.get(key)!,position);
+        for(const key of code==='M620.10'?['T','P']:['T']) if(args.has(key)) heat('nozzle',args.get(key)!,position,false,false,code==='M620.10');
       } else if(code==='G150') {
         // Official H2D nozzle-wipe routine carries the temperature in T.
         const args=parameters(argumentsText);

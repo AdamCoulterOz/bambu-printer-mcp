@@ -1504,9 +1504,10 @@ test("a flush before any filament is active is checked against the plate's own f
   const petgOnly = await inspectPrintFile(await fixture(t, { ...x2d, plateFilamentIds: [1] }), { model: "x2d" });
   assert.equal(petgOnly.maxNozzleTemperature, 270);
   assert.deepEqual(petgOnly.usedFilamentPositions, [1]);
-  // A heater addressed as a physical nozzle names no filament: every project filament still limits it.
-  await assert.rejects(inspectPrintFile(await fixture(t, { ...x2d, gcode: "M140 S70\nM104 T1 S270\nG1 X10 Y10 Z1\n", plateFilamentIds: [1] }), { model: "x2d" }),
-    /PLA nozzle temperature 270 C exceeds the independent 260 C material policy limit/);
+  // Any other heat with no known filament is still limited by every project filament.
+  for (const heater of ["M104 T1 S270", "M104 S270"])
+    await assert.rejects(inspectPrintFile(await fixture(t, { ...x2d, gcode: `M140 S70\n${heater}\nG1 X10 Y10 Z1\n`, plateFilamentIds: [1] }), { model: "x2d" }),
+      /PLA nozzle temperature 270 C exceeds the independent 260 C material policy limit/, heater);
   // A plate that does print the PLA keeps the PLA limit on that flush.
   await assert.rejects(inspectPrintFile(await fixture(t, { ...x2d, plateFilamentIds: [0, 1] }), { model: "x2d" }),
     /PLA nozzle temperature 270 C exceeds the independent 260 C material policy limit/);
