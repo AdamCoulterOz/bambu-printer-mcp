@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A nozzle temperature set while no single filament is known to be in the nozzle (such as the X2D's flush of the old filament before the first load) is now checked against the filaments the selected plate prints with, when the plate lists them. Before, it was checked against every filament in the project, so a PETG-only plate was refused with a PLA limit because the project also held a PLA the plate never uses. A plate that does print the PLA keeps the PLA limit.
+
 - Which nozzle is the main one is now a fact of each printer model, kept in one place (`src/printers/nozzle-layout.ts`, from the slicer's machine presets): the right nozzle on the H2D, H2D Pro and H2C, and the left, direct-drive nozzle on the X2D, whose right nozzle is a Bowden auxiliary. The filament inventory's `physical_extruder.role` follows it, so an X2D's left external spool (254) reads `main` and its right one (255) `deputy`; positions and tray numbers are unchanged. An AMS tray on a two-nozzle printer now also reports `physical_extruder`, read from the nozzle its unit says it is plugged into, and the compact status gives each nozzle's `role`. A host can import `nozzleLayout`, `physicalExtruder`, `externalTrayExtruder` and `amsFeedExtruders` from that module.
 
 - A host that embeds the server now gets the pictures a tool returns: `callTool`'s result has `images` (base64 data with its MIME type), so a host can show a `remote_camera_snapshot` frame or a cover image. Before, only the text and structured result came back and the picture was dropped.

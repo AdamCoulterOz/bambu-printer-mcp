@@ -409,7 +409,11 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   const startupEnds=lines.flatMap((line,index)=>/^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(line)?[index]:[]);
   const h2cStartup=(index:number)=>model==='h2c' && !depositionStarted && startupStarts.length===1 && startupEnds.length===1 && index>startupStarts[0] && index<startupEnds[0];
   const heat=(component:'nozzle'|'bed'|'chamber',value:number,position?:number,allMaterials=false,startupPurge=false)=>{
-    const affected=allMaterials || position===undefined ? materials.map((_,index)=>index) : [requirePosition(position)];
+    // With no one filament known to be in the nozzle, every filament this plate prints with is a candidate.
+    // A project filament the plate never uses cannot be in the nozzle during this plate's own filament loads
+    // and flushes, so it does not constrain them. Without the plate's list, every project filament does.
+    const candidates=selectedFilamentIds ?? materials.map((_,index)=>index);
+    const affected=allMaterials || position===undefined ? candidates : [requirePosition(position)];
     if(component==='nozzle' && startupPurge) validateStartupPurgeTemperature(value,model,affected.map(index=>materials[index]));
     else validateTemperature(component,value,model,affected.map(index=>materials[index]));
     // Candidate materials constrain heat, but only plate metadata and explicit

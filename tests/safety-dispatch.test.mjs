@@ -1493,3 +1493,18 @@ test("counterpart dispatch truth brackets the raw G-code transport", async (t) =
     else assert.equal(events.filter(event => event.action === "upload").length, 1);
   }
 });
+
+// Dec 8: X2D plates printed only in PETG were refused with "PLA nozzle temperature 270 C exceeds the independent
+// 260 C material policy limit". The X2D filament-change template flushes the filament already in the nozzle with
+// M620.10 A0 T<flush temperature> before any filament is active, and the project also held PLA the plate never uses.
+test("a flush before any filament is active is checked against the plate's own filaments, not every project filament", async (t) => {
+  const { inspectPrintFile } = await import("../dist/safety/print-file.js");
+  const gcode = "M140 S70\nM620 S1A B\nM620.10 A0 F74.8347 L60 H0.4 T270 P255 S1\nM620.10 A1 F74.8347 L60 H0.4 T270 P255 S1\nM621 S1A B\nM104 S255\nG1 X10 Y10 Z1\n";
+  const x2d = { model: "x2d", nozzleDiameters: ["0.4", "0.4"], material: "PLA;PETG", gcode, project: { filament_type: ["PLA", "PETG"], nozzle_diameter: ["0.4", "0.4"] } };
+  const petgOnly = await inspectPrintFile(await fixture(t, { ...x2d, plateFilamentIds: [1] }), { model: "x2d" });
+  assert.equal(petgOnly.maxNozzleTemperature, 270);
+  assert.deepEqual(petgOnly.usedFilamentPositions, [1]);
+  // A plate that does print the PLA keeps the PLA limit on that flush.
+  await assert.rejects(inspectPrintFile(await fixture(t, { ...x2d, plateFilamentIds: [0, 1] }), { model: "x2d" }),
+    /PLA nozzle temperature 270 C exceeds the independent 260 C material policy limit/);
+});
