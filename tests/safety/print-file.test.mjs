@@ -844,6 +844,7 @@ test('X2D mixed logical nozzles normalize to firmware order only with a complete
   for(const [name,entries] of [['missing physical map',withoutPhysical],['missing filament map',withoutFilament]])
     await assert.rejects(inspect(t,'',expected,entries),/mixed-nozzle|physical extruder map|filament map/,name);
   await assert.doesNotReject(inspect(t,'',expected,mixedX2dEntries({nozzle_diameter:[0.6,0.4],filament_ids:[0]})), 'logical vector remains valid');
+  assert.deepEqual(result.printedNozzleIndices,[1],'the plate prints only from the left nozzle');
   await assert.doesNotReject(inspect(t,'',expected,mixedX2dEntries({filament_ids:[0]})), 'missing plate diameter remains valid with a full physical map');
   const equal=await inspect(t,'',{model:'x2d',nozzleDiameters:[0.4,0.4]}, {
     'Metadata/project_settings.config':{printer_model:'Bambu Lab X2D',nozzle_diameter:['0.4','0.4'],filament_type:['PLA']},
@@ -855,6 +856,42 @@ test('X2D mixed logical nozzles normalize to firmware order only with a complete
   assert.deepEqual(legacy.nozzleDiameters,[0.4]);
 });
 
+// Orca's own export for a two-filament plate on a mixed X2D (left 0.6 TPU as filament 1, right 0.4 support as
+// filament 2): the plate JSON's scalar diameter is nozzle_diameter.get_at(first filament printed).
+const mixedTwoFilamentEntries=(plate)=>({
+  'Metadata/project_settings.config':{
+    printer_model:'Bambu Lab X2D',nozzle_diameter:['0.6','0.4'],filament_type:['TPU','PLA'],
+    nozzle_type:['hardened steel','hardened steel'],nozzle_flow:['standard','standard'],
+  },
+  'Metadata/plate_1.gcode':header('X2D','TPU;PLA','0.6;0.4')+
+    '; nozzle_type = hardened steel;hardened steel\n; nozzle_flow = standard;standard\n'+
+    '; filament_map = 1,2\n; physical_extruder_map = 1,0\nT0\nM104 S220\nT1\nM104 S220\n',
+  'Metadata/plate_1.json':plate,
+});
+test('a mixed-nozzle X2D plate printing from both nozzles binds each filament to its own nozzle',async t=>{
+  for(const plate of [{nozzle_diameter:0.6000000238,first_extruder:0,filament_ids:[0,1]},{nozzle_diameter:0.4,first_extruder:1,filament_ids:[0,1]}]) {
+    const result=await inspect(t,'',{model:'x2d'},mixedTwoFilamentEntries(plate));
+    assert.deepEqual(result.nozzleDiameters,[0.4,0.6],'firmware order: right 0.4, left 0.6');
+    assert.deepEqual(result.filamentNozzleIndices,[1,0],'TPU on the left (1), support on the right (0)');
+    assert.deepEqual(result.printedNozzleIndices,[0,1]);
+    assert.deepEqual(result.usedFilamentPositions,[0,1]);
+  }
+  for(const [name,plate] of [
+    ['scalar of the other nozzle',{nozzle_diameter:0.4,first_extruder:0,filament_ids:[0,1]}],
+    ['first filament not on the plate',{nozzle_diameter:0.6,first_extruder:2,filament_ids:[0,1]}],
+    ['repeated filament',{nozzle_diameter:0.6,first_extruder:0,filament_ids:[0,0]}],
+    ['no filament list',{nozzle_diameter:0.6,first_extruder:0}],
+  ]) await assert.rejects(inspect(t,'',{model:'x2d'},mixedTwoFilamentEntries(plate)),/first logical extruder/,name);
+});
+test('an X2D plate of one size names only the nozzle it prints from',async t=>{
+  const result=await inspect(t,'',{model:'x2d'},{
+    'Metadata/project_settings.config':{printer_model:'Bambu Lab X2D',nozzle_diameter:['0.6','0.6'],filament_type:['TPU']},
+    'Metadata/plate_1.gcode':header('X2D','TPU','0.6;0.6')+'; filament_map = 1\n; physical_extruder_map = 1,0\nT0\nM104 S220\n',
+    'Metadata/plate_1.json':{nozzle_diameter:0.6,first_extruder:0,filament_ids:[0]},
+  });
+  assert.deepEqual(result.nozzleDiameters,[0.6,0.6]);
+  assert.deepEqual(result.printedNozzleIndices,[1]);
+});
 test('malformed or conflicting nozzle-binding headers cannot authorize physical spool selection',async t=>{
   const valid='; filament_map = 1,2\n; physical_extruder_map = 1,0\n';
   for(const metadata of [

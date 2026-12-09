@@ -120,6 +120,11 @@ export interface PrinterStateRequirements {
   verifyMaterials?: boolean;
   /** Zero-based firmware nozzle indices corresponding positionally to nozzleDiameters. */
   usedNozzleIndices?: number[];
+  /**
+   * The firmware nozzles an inspected plate prints with, when nozzleDiameters (and nozzle types and flows) list every
+   * nozzle in firmware order. Only these are checked: a nozzle the plate never prints with may hold any hotend.
+   */
+  printedNozzleIndices?: number[];
   nozzleTypes?: string[];
   nozzleFlows?: string[];
 }
@@ -408,7 +413,21 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
 }
 
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
-export function validatePrinterState(status: any, requirements: PrinterStateRequirements): ValidatedPrinterState {
+/** Requirements narrowed to the nozzles the plate prints with, when an inspection says which they are. */
+function printedNozzleRequirements(requirements: PrinterStateRequirements): PrinterStateRequirements {
+  const printed = requirements.printedNozzleIndices, count = requirements.nozzleDiameters.length;
+  if (requirements.usedNozzleIndices || !printed?.length || count < 2 || printed.length >= count) return requirements;
+  if (new Set(printed).size !== printed.length || printed.some(index => !Number.isInteger(index) || index < 0 || index >= count)) return requirements;
+  const lists = [requirements.nozzleTypes, requirements.nozzleFlows];
+  if (lists.some(values => values !== undefined && values.length !== count)) return requirements;
+  const pick = <T>(values: T[] | undefined) => values === undefined ? undefined : printed.map(index => values[index]);
+  return { ...requirements, usedNozzleIndices: [...printed], nozzleDiameters: pick(requirements.nozzleDiameters)!,
+    ...(requirements.nozzleTypes ? { nozzleTypes: pick(requirements.nozzleTypes) } : {}),
+    ...(requirements.nozzleFlows ? { nozzleFlows: pick(requirements.nozzleFlows) } : {}) };
+}
+
+export function validatePrinterState(status: any, given: PrinterStateRequirements): ValidatedPrinterState {
+  const requirements = printedNozzleRequirements(given);
   if (status?.connected !== true) throw new Error("A connected printer is required for safety validation.");
   const observation = status.observation;
   const now = Date.now();

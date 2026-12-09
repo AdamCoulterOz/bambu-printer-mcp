@@ -15,6 +15,8 @@ export interface PrintFileInspection {
     nozzleFlows?: string[];
     /** Physical nozzle index for each declared filament, composed from the selected plate headers. */
     filamentNozzleIndices?: number[];
+    /** Zero-based firmware nozzles the plate prints with (those of its used filaments), when every used filament is bound to one. */
+    printedNozzleIndices?: number[];
     /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
     projectFilaments?: ProjectFilament[];
 }
