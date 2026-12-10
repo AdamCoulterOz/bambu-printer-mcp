@@ -1,5 +1,6 @@
 import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.js";
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
+import { type FreshPrinterStatusOptions } from "../safety/printer-state.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
 /**
@@ -40,6 +41,21 @@ interface BambuPrintOptionsInternal {
      */
     amsSlots?: number[];
     md5?: string;
+}
+export type PrinterMqttSafetyStage = "initial_safety" | "confirmation_safety";
+export type PrinterMqttConnectionDiagnostics = Readonly<{
+    phase: "connect" | "subscribe";
+    reason: "timeout" | "offline" | "close" | "disconnect" | "error" | "cancelled";
+    elapsedMs: number;
+    connectTimeoutMs: number;
+    transportCode?: string;
+}>;
+/** Safe initial-connection evidence; never incorporates transport messages or credentials. */
+export declare class PrinterMqttConnectionError extends Error {
+    readonly safetyStage?: PrinterMqttSafetyStage | undefined;
+    readonly diagnostics: PrinterMqttConnectionDiagnostics;
+    constructor(diagnostics: PrinterMqttConnectionDiagnostics, safetyStage?: PrinterMqttSafetyStage | undefined);
+    withSafetyStage(stage: PrinterMqttSafetyStage): PrinterMqttConnectionError;
 }
 /** A merged MQTT report and when it last arrived (ms since epoch). */
 export type ProgressReport = {
@@ -107,6 +123,13 @@ export declare class BambuImplementation {
      * is detected before dispatch.
      */
     confirmPrintPreflight(serial: string, status: any, inspection: Awaited<ReturnType<typeof inspectPrintFile>>): Promise<PrintPreflight>;
+    /** Confirmation for provider metadata only: no original G-code bytes were inspected. */
+    confirmCompletedJobReferencePreflight(serial: string, status: any, reference: {
+        sourceTaskId: string;
+        model: string;
+        nozzles: number[];
+        materials: string[];
+    }): Promise<PrintPreflight>;
     /** Stop a print whose confirmed situation changed: a newly finished job, or a hidden HMS notice the preflight did not name. */
     assertPrintPreflight(status: any, preflight: PrintPreflight): void;
     private getPrinter;
@@ -125,7 +148,7 @@ export declare class BambuImplementation {
     private validateLoadedGcodeState;
     private resolveProjectFileMetadata;
     /** Safety reads never use the display cache or configured-serial model inference. */
-    getSafetyStatus(host: string, serial: string, token: string): Promise<any>;
+    getSafetyStatus(host: string, serial: string, token: string, options?: FreshPrinterStatusOptions): Promise<any>;
     /**
      * The merged MQTT report for counterpart_print_progress and when it arrived.
      * On a held session it comes from the cache with no printer traffic. PushAll
@@ -197,6 +220,8 @@ export declare class BambuImplementation {
         light: string;
         mode: string;
     }>;
+    /** Publishes one validated print command over the direct MQTT connection (the AMS drying controller's unsigned route). */
+    publishPrintCommand(host: string, serial: string, token: string, command: Record<string, unknown>): Promise<void>;
     setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number): Promise<any>;
     skipObjects(host: string, serial: string, token: string, objectIds: number[]): Promise<{
         status: string;
@@ -207,7 +232,7 @@ export declare class BambuImplementation {
         files: string[];
         directories: Record<string, string[]>;
     }>;
-    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>): Promise<{
+    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void, inspectedSha256?: string) => Promise<void>): Promise<{
         status: string;
         uploaded: boolean;
         remotePath: string;
@@ -273,7 +298,7 @@ export declare class BambuImplementation {
         idleTimeoutMs?: number;
         ffmpegPath?: string;
     }): {
-        status: "started" | "running";
+        status: "running" | "started";
         transport: import("./camera-stream.js").CameraTransport;
         fps: number;
         startedAt: string;

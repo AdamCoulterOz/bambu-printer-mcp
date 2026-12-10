@@ -1,6 +1,6 @@
 export function describeAmsTrayRange(options = {}) {
     return options.dualNozzle
-        ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
+        ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left nozzle external) or 255 (right nozzle external)"
         : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
 }
 export function normalizeBridgeAmsTrayValue(value, label, options = {}) {
@@ -61,6 +61,24 @@ export function externalTrayForNozzle(nozzle, dualNozzle = false) {
     if (nozzle === 1)
         return 254;
     throw new Error("External-spool printing requires inspected filament_map and physical_extruder_map nozzle bindings.");
+}
+/**
+ * The cloud task's flat amsMapping entry for one tray. Bambu Studio sends -1 for every external spool on every
+ * model (SelectMachineDialog::get_ams_mapping_result) and names the spool in amsMapping2 instead.
+ */
+export function cloudAmsMappingValue(value) {
+    return value === 254 || value === 255 ? -1 : value;
+}
+/**
+ * The cloud task's amsMapping2 entry for one tray. The cloud endpoint names every external spool by its
+ * virtual tray with slot zero and answers HTTP 400 to any other shape, so a single-nozzle printer's one
+ * external spool (254 on the flat list) is the main virtual tray, {255, 0}, as an unused position is.
+ */
+export function cloudAmsMapping2Entry(value, dualNozzle = false) {
+    if (value < 0 || (!dualNozzle && value >= 254))
+        return { amsId: 255, slotId: 0 };
+    const entry = bridgeAmsMapping2Entry(value, dualNozzle);
+    return { amsId: entry.ams_id, slotId: entry.slot_id };
 }
 /** Virtual trays use slot zero on dual-nozzle printers; retain the historical single-nozzle form. */
 export function bridgeAmsMapping2Entry(value, dualNozzle = false) {

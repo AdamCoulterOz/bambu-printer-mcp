@@ -41,8 +41,13 @@ function observedIdentity(raw: Record<string, any>, configuredSerial: string) {
   return { model, observedSerial: serials[0], identitySource: hasReportedModel ? "report" : "module-serial" };
 }
 
+export interface FreshPrinterStatusOptions {
+  /** Identity probes require a printer-returned serial as well as an observed model. */
+  requireObservedSerial?: boolean;
+}
+
 /** Only raw reports received after this request are evidence. Never read printer.data here. */
-export function readFreshPrinterStatus(printer: BambuClient, serial: string, timeoutMs = 5000): Promise<any> {
+export function readFreshPrinterStatus(printer: BambuClient, serial: string, timeoutMs = 5000, options: FreshPrinterStatusOptions = {}): Promise<any> {
   return new Promise((resolve, reject) => {
     let raw: Record<string, any> = {};
     const requestedAt = Date.now();
@@ -66,7 +71,7 @@ export function readFreshPrinterStatus(printer: BambuClient, serial: string, tim
           !Object.prototype.hasOwnProperty.call(raw, "print_error") || !Object.prototype.hasOwnProperty.call(raw, "hms")) return;
       try {
         const identity = observedIdentity(raw, serial);
-        if (!identity.model) return;
+        if (!identity.model || (options.requireObservedSerial && !identity.observedSerial)) return;
         complete = true;
         cleanup();
         resolve({ connected: true, model: identity.model, status: raw.gcode_state, serial,
@@ -115,10 +120,15 @@ export interface PrinterStateRequirements {
   verifyMaterials?: boolean;
   /** Zero-based firmware nozzle indices corresponding positionally to nozzleDiameters. */
   usedNozzleIndices?: number[];
+  /**
+   * The firmware nozzles an inspected plate prints with, when nozzleDiameters (and nozzle types and flows) list every
+   * nozzle in firmware order. Only these are checked: a nozzle the plate never prints with may hold any hotend.
+   */
+  printedNozzleIndices?: number[];
   nozzleTypes?: string[];
   nozzleFlows?: string[];
 }
-interface ReportedNozzle { index: number; diameter: number; type?: string; flow?: string }
+export interface ReportedNozzle { index: number; diameter: number; type?: string; flow?: string }
 interface ReportedFilament { position: number; material: string; trayIndex: number; nozzleMin?: number; nozzleMax?: number }
 export interface ValidatedPrinterState { model: string; reportedNozzles: ReportedNozzle[]; filaments: ReportedFilament[] }
 
@@ -156,7 +166,8 @@ export function isFinishedIdleJob(raw: Record<string, any>, model: string): bool
     finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-const token = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+export const nozzleToken = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
+const token = nozzleToken;
 function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
   const text = String(value ?? "");
   if (/^H[A-Z]\d\d/i.test(text)) {
@@ -205,7 +216,8 @@ function logUnchippedNozzles(raw: Record<string, any>, serial: string): void {
   }
 }
 
-function reportedNozzles(raw: Record<string,any>): ReportedNozzle[] {
+/** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
+export function reportedNozzles(raw: Record<string,any>): ReportedNozzle[] {
   const info = raw.device?.nozzle?.info;
   const output: ReportedNozzle[] = [];
   if (Array.isArray(info)) {
@@ -364,8 +376,8 @@ function trayRange(value: unknown, label: string): number | undefined {
   return number;
 }
 /** Dual-nozzle printers report one virtual external slot per nozzle, numbered as Bambu
- * Studio does (VIRTUAL_TRAY_MAIN_ID 255 = right/main nozzle, VIRTUAL_TRAY_DEPUTY_ID 254 =
- * left/deputy nozzle), so the requested tray selects its slot. Single-nozzle printers keep
+ * Studio does (VIRTUAL_TRAY_MAIN_ID 255 = right nozzle, VIRTUAL_TRAY_DEPUTY_ID 254 =
+ * left nozzle), so the requested tray selects its slot. Single-nozzle printers keep
  * requiring exactly one external slot report, then the legacy vt_tray field. */
 function externalTray(raw: Record<string,any>, trayIndex: number, model: string): Record<string,any> | undefined {
   const slots = raw.vir_slot;
@@ -401,7 +413,21 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
 }
 
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
-export function validatePrinterState(status: any, requirements: PrinterStateRequirements): ValidatedPrinterState {
+/** Requirements narrowed to the nozzles the plate prints with, when an inspection says which they are. */
+function printedNozzleRequirements(requirements: PrinterStateRequirements): PrinterStateRequirements {
+  const printed = requirements.printedNozzleIndices, count = requirements.nozzleDiameters.length;
+  if (requirements.usedNozzleIndices || !printed?.length || count < 2 || printed.length >= count) return requirements;
+  if (new Set(printed).size !== printed.length || printed.some(index => !Number.isInteger(index) || index < 0 || index >= count)) return requirements;
+  const lists = [requirements.nozzleTypes, requirements.nozzleFlows];
+  if (lists.some(values => values !== undefined && values.length !== count)) return requirements;
+  const pick = <T>(values: T[] | undefined) => values === undefined ? undefined : printed.map(index => values[index]);
+  return { ...requirements, usedNozzleIndices: [...printed], nozzleDiameters: pick(requirements.nozzleDiameters)!,
+    ...(requirements.nozzleTypes ? { nozzleTypes: pick(requirements.nozzleTypes) } : {}),
+    ...(requirements.nozzleFlows ? { nozzleFlows: pick(requirements.nozzleFlows) } : {}) };
+}
+
+export function validatePrinterState(status: any, given: PrinterStateRequirements): ValidatedPrinterState {
+  const requirements = printedNozzleRequirements(given);
   if (status?.connected !== true) throw new Error("A connected printer is required for safety validation.");
   const observation = status.observation;
   const now = Date.now();
@@ -454,7 +480,7 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
   if (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length)) {
     const materials = requirements.materials ?? [];
     const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
-    // 255 is the right/main nozzle external spool only on dual-nozzle printers.
+    // 255 is the right nozzle external spool only on dual-nozzle printers.
     const dualNozzle = isDualNozzleModel(model);
     const maxTray = dualNozzle ? 255 : 254;
     if (!positions.length) throw new Error("A declared material is required for each used filament or external spool.");

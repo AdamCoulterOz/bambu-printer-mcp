@@ -80,6 +80,17 @@ test('matches used nozzles by index rather than accepting one matching nozzle am
   assert.doesNotThrow(() => check(status,req({model:'h2d',nozzleDiameters:[0.6],usedNozzleIndices:[1],nozzleFlows:['Standard'],verifyMaterials:false})));
   assert.throws(() => check(status,req({model:'h2d',nozzleDiameters:[0.6],usedNozzleIndices:[1],nozzleFlows:['High Flow']})), /flow/i);
 });
+test('an inspected plate is checked only on the nozzles it prints with', () => {
+  // Right (0) has a 0.4, left (1) a 0.6; the plate lists both nozzles at 0.6 but prints only from the left.
+  const status = fresh({model_id:'O1D',nozzle_diameter:undefined,device:{nozzle:{info:[{id:0,diameter:0.4,type:'HH01',stat:0},{id:1,diameter:0.6,type:'HS01',stat:0}]}}});
+  const plate = {model:'h2d',nozzleDiameters:[0.6,0.6],nozzleFlows:['Standard','Standard'],verifyMaterials:false};
+  assert.throws(() => check(status,req(plate)), /nozzle 0 diameter/i, 'without a printed list every nozzle is checked');
+  assert.doesNotThrow(() => check(status,req({...plate,printedNozzleIndices:[1]})));
+  assert.throws(() => check(status,req({...plate,printedNozzleIndices:[0]})), /nozzle 0 diameter/i);
+  assert.throws(() => check(status,req({...plate,nozzleFlows:['Standard','High Flow'],printedNozzleIndices:[1]})), /flow/i, 'the printed nozzle keeps its own flow');
+  assert.throws(() => check(status,req({...plate,printedNozzleIndices:[0,1]})), /nozzle 0 diameter/i, 'both printed: both checked');
+  for(const printedNozzleIndices of [[2],[1,1],[-1]]) assert.throws(() => check(status,req({...plate,printedNozzleIndices})), /nozzle 0 diameter/i, 'a malformed list narrows nothing');
+});
 test('reported type, flow, absent or abnormal multi nozzle state cannot contradict job', () => {
   assert.throws(() => check(fresh({nozzle_type:'stainless_steel'}),req({nozzleTypes:['hardened_steel']})), /type/i);
   assert.throws(() => check(fresh({nozzle_type:'HH01'}),req({nozzleFlows:['Standard']})), /flow/i);

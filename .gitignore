@@ -41,6 +41,9 @@ native/*.dSYM/
 !/CLAUDE.md
 !/.claude/agents.md
 !/README.md
+!/CONTEXT.md
+!/INTERFACE.md
+!/HISTORY.md
 !/CHANGELOG.md
 !/CONTRIBUTORS.md
 !/docs/SLICING.md
@@ -50,3 +53,6 @@ native/*.dSYM/
 !/docs/prd/scan-to-print-PRD.md
 
 !/docs/CAD.md
+!/docs/signing-provisioning.md
+!/docs/TUTK.md
+!/docs/protocol/tutk-wire.md

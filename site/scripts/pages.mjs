@@ -42,7 +42,7 @@ export const PAGES = [
     route: 'guide/setup',
     title: 'Installation and configuration',
     description: 'Installation, environment variables, MCP client configuration, and LAN/Developer Mode setup.',
-    sources: [{ file: 'docs/SETUP.md', whole: true }],
+    sources: [{ file: 'docs/SETUP.md', whole: true }, { file: 'README.md', heading: 'Shared HTTP service' }],
   },
   {
     group: 'Start',
@@ -64,6 +64,13 @@ export const PAGES = [
     title: 'AMS setup',
     description: 'How AMS slots map to project filaments, including automatic, manual, and RFID matching.',
     sources: [{ file: 'README.md', heading: 'AMS (Automatic Material System) Setup' }],
+  },
+  {
+    group: 'Reference',
+    route: 'reference/embedding',
+    title: 'Embedding the server',
+    description: 'Run the server inside your own program and add tools and background work as extensions.',
+    sources: [{ file: 'README.md', heading: 'Embedding the server' }],
   },
   {
     group: 'Reference',

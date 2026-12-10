@@ -45,8 +45,9 @@ PRINTER_HOST, BAMBU_MODEL, BAMBU_SERIAL, and BAMBU_TOKEN (the LAN access code).
 Keep credentials in local/private configuration; do not repeat access codes
 or tokens in chat. Never guess the printer model.
 
-Use direct LAN printing by default. Explain any LAN/Developer Mode setting
-I need to enable. Prefer FULU OrcaSlicer-bambulab GUI slicing/export; discover
+Preserve my existing cloud and Bambu Handy preference. Choose a compatible
+legacy LAN, signed local/cloud or native route before changing printer modes;
+explain any required mode change and its effects before I choose it. Prefer FULU OrcaSlicer-bambulab GUI slicing/export; discover
 an existing slicer before suggesting an install. For FULU/Orca CLI auto-slicing,
 require MCP 1.1.11+ and its matching installed profile tree (see guide).
 A slicer is not needed here to print a pre-sliced file. Configure the optional FULU
@@ -63,6 +64,8 @@ worked and whether I need to restart or reload the harness.
 ```
 
 [Setup reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md) · [FULU guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md) · [Optional code mode](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md#optional-code-mode)
+
+Once the server is installed and configured in your MCP client, its initialize instructions point to `get_agent_guide` and `bambu://workflow/index`, with focused guides for setup, optional account login and signed controls, status, camera, design, slicing, dispatch, and controls. `get_agent_guide` serves the same guides to tools-only clients. The `bambu://workflow/printing` resource describes the printing workflow; the current tool schemas provide arguments and model-specific limits. `get_agent_readiness` summarizes known local configuration and capability prerequisites without contacting a printer; missing defaults can also be supplied to individual calls. It does not establish printer or physical readiness, inspect a file, or authorize dispatch. Use `counterpart_setup_fields` for setup fields and the existing print tools for their live safety checks. Initial installation and client configuration still happen outside MCP. For several clients sharing one backend, see the [private HTTP service setup](docs/SETUP.md#shared-private-http-service).
 
 ## What to ask your agent
 
@@ -139,6 +142,7 @@ See the [changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main
 - [Features](#features)
 - [Set up with your agent](#set-up-with-your-agent)
 - [What to ask your agent](#what-to-ask-your-agent)
+- [Embedding the server](#embedding-the-server)
 - [AMS (Automatic Material System) Setup](#ams-automatic-material-system-setup)
 - [Bambu Communication Notes (MQTT and FTP)](#bambu-communication-notes-mqtt-and-ftp)
   - [What this fork fixes](#what-this-fork-fixes)
@@ -224,8 +228,43 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 
 </details>
 
-<details>
-<summary><strong>AMS (Automatic Material System) Setup</strong></summary>
+## Shared HTTP service
+
+Set `MCP_TRANSPORT=streamable-http` to serve multiple clients through one printer backend. HTTP uses transient protocol contexts for active requests; idle clients do not occupy a server session slot. Ordinary HTTP keep-alive connections may still exist temporarily. For a stdio-only client, `bambu-printer-mcp-http-client` connects to the existing service using `BAMBU_MCP_HTTP_URL` and a private `BAMBU_MCP_HTTP_TOKEN_FILE`; it does not start another backend.
+
+| Setting | HTTP behavior |
+| --- | --- |
+| `MCP_HTTP_STATEFUL` | Omit or set to `false` (the default). Explicit `true` or an invalid boolean stops startup; remove an old `true` setting when migrating. |
+| `MCP_HTTP_JSON_RESPONSE` | Defaults to `true` and prefers JSON for initialization and discovery. Interactive requests can still use SSE for confirmations. |
+| `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, `MCP_HTTP_PATH` | Address and path, defaulting to `127.0.0.1`, `3000`, and `/mcp`. |
+| `MCP_HTTP_BEARER_TOKEN_FILE` | Private owner-only bearer token file. Alternatively use `MCP_HTTP_BEARER_TOKEN`, not both. |
+| `MCP_HTTP_PLATFORM_AUTH`, `MCP_HTTP_PLATFORM_USERS` | `1` when a platform in front signs callers in and sends `X-Auth-User`: no bearer token or Host allowlist is needed, and only requests carrying that header (from the listed users, when set) get in. Use it only when nothing but the platform can reach the server. |
+| `MCP_HTTP_ALLOWED_HOSTS`, `MCP_HTTP_ALLOWED_ORIGINS` | Optional comma-separated allowlists. Non-loopback HTTP requires bearer authentication and separate TLS protection; hostname and wildcard binds require an explicit Host allowlist. |
+
+Modern HTTP clients use the native MCP path. Legacy clients receive signed client-held compatibility metadata; restarting the service invalidates it. `GET` and `DELETE` return 405 (`Allow: POST, OPTIONS`), so DELETE does not revoke that metadata. The relay can reinitialize and retry discovery or ping after a confirmed expired ticket; it never automatically retries a tool call. If a request outcome is uncertain, check the printer or job state before any manual retry.
+
+Active requests share a bounded capacity. On the modern HTTP path, human confirmation retains the original operation for up to 10 minutes, within a 30-minute operation deadline; it does not replay the physical handler. Cancellation and client disconnection revoke only the affected operation's authority and do not shut down the shared printer backend. Print safety checks remain in force.
+
+The HTTP changes on this feature branch are unmerged, unpublished and not deployed to the existing service. Focused offline tests exercise both SDK paths and mocked backend behavior; real Claude and Codex app integration and printer control through the new implementation are not yet verified. See the [MCP transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) and [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) for protocol and SDK details.
+
+## Embedding the server
+
+A host program can run the server with extra tools and background work of its own, such as a print
+queue or a home-automation link, without changing this package:
+
+```js
+import { BambuPrinterMCPServer } from "bambu-printer-mcp/dist/index.js";
+
+const server = new BambuPrinterMCPServer({ extensions: [myExtension] });
+await server.run();
+```
+
+An extension (`ServerExtension` in `src/extensions.ts`) lists its tools, handles calls to them, and can
+start and stop background work with the server. It reaches the printers only through the server's public
+methods: `callTool` and `readTool` call the server's own tools in process, so they pass the same checks
+as any client's call (`callTool` also returns any pictures the tool sent, as `images`); `printers()` lists the configured printers; and `sendAmsDrying` starts or stops one AMS unit's drying
+within the AMS limits, over the selected control route. No other raw printer command is offered: print
+starts, heating and resume go through their checked tools.
 
 ## AMS (Automatic Material System) Setup
 
@@ -281,7 +320,7 @@ If you are using the direct-feed spool holder (no AMS attached) or want to bypas
 
 For H2 projects with declared filaments, also provide the required mapping; `use_ams: false` alone does not remove the firmware's mapping requirement. See [`print_3mf`](#print_3mf).
 
-Dual-nozzle printers (H2D, H2D Pro, H2C, X2D) have two external spool holders, and the printer reports one virtual slot per nozzle. Use Bambu Studio's ids in `ams_slots`/`ams_mapping`: `254` is the left/deputy nozzle's external spool and `255` the right/main nozzle's. The server composes the selected plate's `filament_map` with `physical_extruder_map` to verify each filament's physical nozzle (`0` = right, `1` = left), and requires the matching fresh `vir_slot` report. An explicit external-spool mapping is preserved with `use_ams: false`; a missing mapping is derived only from these inspected headers. Single-nozzle printers keep `254` as their only external tray.
+Dual-nozzle printers (H2D, H2D Pro, H2C, X2D) have two external spool holders, and the printer reports one virtual slot per nozzle. Use Bambu Studio's ids in `ams_slots`/`ams_mapping`: `254` is the left nozzle's external spool and `255` the right nozzle's (the main nozzle is the right one on the H2D family and the left one on the X2D). The server composes the selected plate's `filament_map` with `physical_extruder_map` to verify each filament's physical nozzle (`0` = right, `1` = left), and requires the matching fresh `vir_slot` report. An explicit external-spool mapping is preserved with `use_ams: false`; a missing mapping is derived only from these inspected headers. Single-nozzle printers keep `254` as their only external tray.
 
 ### Auto-match AMS by RFID
 
@@ -307,7 +346,7 @@ The first MQTT status push from an idle printer is often sparse (model/module in
 
 ### Checking AMS status
 
-Use `get_printer_filaments` for the parsed, enriched view (profile paths, display names, match confidence) or `get_printer_status` for the raw AMS data from the printer:
+Use `get_printer_filaments` for the parsed, enriched view (profile paths, display names, match confidence) or `get_printer_status` with `detail: "full"` for the raw AMS data from the printer:
 
 ```
 "What filaments are loaded in my AMS right now?"
@@ -560,9 +599,26 @@ All printer tools accept optional `host`, `bambu_serial`, and `bambu_token` argu
 
 The server also accepts the alias variables `BAMBU_PRINTER_HOST`, `BAMBU_PRINTER_SERIAL`, and `BAMBU_PRINTER_ACCESS_TOKEN`, plus `BAMBU_PRINTER_MODEL` and `BAMBU_STUDIO_PATH`.
 
+#### More than one printer
+
+When the server is signed in to a Bambu account (`account_login`), every printer on that account is added on its own: no per-printer setting is needed. The account gives each printer's name, serial, model and current LAN access code, and the printer's own report over Bambu's cloud gives its LAN address. The list is refreshed every 10 minutes and whenever a call names a printer the server doesn't know yet, so a printer added to the account shows up by itself, and one removed from it goes away. A printer that hasn't reported an address yet (for example, it is off) is listed, and a call that needs its address says so. With no printer set by the variables above, the account printer named by `BAMBU_PRINTER_NAME` (else the first) is the default. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.
+
+Printers you set up yourself, as below, keep your values; the account only fills in a missing access code or address. One server can control several printers. The printer set by the variables above stays the default (name it with `BAMBU_PRINTER_NAME`; otherwise its model is its name). List the others as JSON in `BAMBU_PRINTERS`, or in a file named by `BAMBU_PRINTERS_FILE`:
+
+```json
+[
+  { "name": "A1", "serial": "03900D5B0000000", "host": "192.168.1.171", "model": "a1",
+    "access_code_file": "/run/bambu-secrets/a1-access-token" }
+]
+```
+
+Each printer needs `name`, `serial`, `host` and `model`. Give its LAN access code with `access_code_file` (a file holding only the code) or `access_code_env` (the name of an environment variable); the code itself is refused inside the list. `connection_mode` and `connection_type` are optional: an extra printer does not inherit `BAMBU_DEFAULT_CONNECTION_MODE`, and uses `lan_mqtt_ftps` (an X2D, `bambu_native`) unless you set one.
+
+Every tool that targets a printer or model then takes `printer`, the printer's name or serial, and fills in that printer's host, access code, model and route. Passing a registered serial as `bambu_serial` does the same. A `bambu_serial` or `bambu_model` that disagrees with `printer` is refused, and print safety still checks the printer's own fresh identity. `list_configured_printers` lists the printers by name, model and serial, and whether each came from the account (`source`), without access codes. Server-wide settings such as signed controls and the Bambu account apply to every printer.
+
 #### get_printer_status
 
-Retrieve current printer state including temperatures, print progress, layer count, time remaining, and AMS slot data. Internally sends a `push_all` MQTT command to force a fresh status report before reading cached state.
+Retrieve current printer state including temperatures, print progress, layer count, time remaining, and AMS slot data. The default compact response is a single JSON text block; it is display data and may be cached or incomplete. Set `fresh: true` for verified fresh identity telemetry; this is not a complete print safety check. Set `detail: "full"` for the legacy full response.
 
 ```json
 {
@@ -574,7 +630,7 @@ Retrieve current printer state including temperatures, print progress, layer cou
 
 Chamber status decodes the current temperature from newer firmware's packed CTC reports, including P2S, while retaining legacy chamber/frame fields.
 
-Returns a structured object with fields including `status` (gcode_state string), `temperatures.nozzle`, `temperatures.bed`, `temperatures.chamber`, `print.progress`, `print.currentLayer`, `print.totalLayers`, `print.timeRemaining`, and `ams` (raw AMS data from the printer).
+With `detail: "full"`, returns the legacy object with fields including `status` (gcode_state string), `temperatures.nozzle`, `temperatures.bed`, `temperatures.chamber`, `print.progress`, `print.currentLayer`, `print.totalLayers`, `print.timeRemaining`, and `ams` (raw AMS data from the printer).
 
 #### get_printer_filaments
 
@@ -1003,7 +1059,7 @@ The primary tool for starting a Bambu print. **Recommended input: a pre-sliced `
 
 `bambu_model` is **required** for model-specific routing and preset selection. It does not by itself validate pre-sliced G-code. BambuStudio, FULU, and Orca CLI preparation additionally require the exact model/nozzle machine preset and reject incomplete profiles. Using the wrong model can damage hardware. If `bambu_model` is not provided in the tool call and `BAMBU_MODEL` is not set in the environment, the server will ask you interactively via MCP elicitation (if your client supports it) or return a clear error.
 
-`bed_type` defaults to `textured_plate` if omitted. `nozzle_type` (`stainless_steel`, `hardened_steel`, `tungsten_carbide`, `brass`; default `BAMBU_NOZZLE_TYPE`) sets the installed nozzle when the project must be auto-sliced; the job's nozzle type must match the printer's report, and stock P1S/P1P/A1 presets assume stainless steel. `nozzle_volume_type` (`standard`, `high_flow`; default `BAMBU_NOZZLE_VOLUME_TYPE`) likewise sets the installed nozzle's flow type for auto-slicing; it must match the printer's reported nozzle flow. After an MQTT print command the server listens to the printer's pushed reports for up to 15 seconds (`BAMBU_DISPATCH_CHECK_MS`) and returns `dispatch: "started"` or `"unconfirmed"`; if firmware 01.08.05+ refuses the command (HMS 0500-0500-0001-0007, needs LAN Only Mode and Developer Mode), the call fails and says so; clear that fatal HMS entry with `clear_hms_errors` before printing again. `ams_slots` is the preferred override input; `ams_mapping` remains the raw escape hatch. On AMS-equipped H2 printers, `use_ams: false` does not suppress mapping lookup if the sliced file declares filaments. If no mapping is provided for an H2 pre-sliced job with declared filaments, the server fails before sending; pass explicit `ams_slots`, raw `ams_mapping`, or `auto_match_ams: true`.
+`bed_type` defaults to `textured_plate` if omitted. `nozzle_type` (`stainless_steel`, `hardened_steel`, `tungsten_carbide`, `brass`; default `BAMBU_NOZZLE_TYPE`) sets the installed nozzle when the project must be auto-sliced; the job's nozzle type must match the printer's report, and stock P1S/P1P/A1 presets assume stainless steel. `nozzle_volume_type` (`standard`, `high_flow`; default `BAMBU_NOZZLE_VOLUME_TYPE`) likewise sets the installed nozzle's flow type for auto-slicing; it must match the printer's reported nozzle flow. After an MQTT print command the server listens to the printer's pushed reports for up to 15 seconds (`BAMBU_DISPATCH_CHECK_MS`) and returns `dispatch: "started"` or `"unconfirmed"`; if a legacy unsigned LAN command is refused (HMS 0500-0500-0001-0007; check model- and firmware-specific LAN Only and Developer Mode requirements), the call fails and says so; clear that fatal HMS entry with `clear_hms_errors` before printing again. `ams_slots` is the preferred override input; `ams_mapping` remains the raw escape hatch. On AMS-equipped H2 printers, `use_ams: false` does not suppress mapping lookup if the sliced file declares filaments. If no mapping is provided for an H2 pre-sliced job with declared filaments, the server fails before sending; pass explicit `ams_slots`, raw `ams_mapping`, or `auto_match_ams: true`.
 
 Set `auto_match_ams: true` to match the sliced 3MF's `tray_info_idx` values against the live AMS inventory and use the matching `ams_slots`. The matcher joins on `(tray_info_idx, tray_color)` and tracks already-claimed slots, so prints with two filaments of the same SKU but different colors (e.g. two GFG02 PETG HF in black and white) resolve correctly. Falls back to SKU-only when the 3MF's filament has no color set or only one tray of that SKU is loaded. Returns a structured `missing` report (`reason: "no_loaded_match" | "color_mismatch" | "exhausted" | "no_sku"`) when a filament can't be resolved. Ignored when you provide `ams_slots` or `ams_mapping` explicitly.
 
@@ -1025,11 +1081,19 @@ Install Bambu Studio and its networking plug-in, plus the Apple command-line dev
 
 The npm package and desktop bundle include `native/bambu-native-print.cpp`, `scripts/build-bambu-native.sh` and the Linux setup script, never a developer's compiled binary. The server finds the built helper relative to its installed package, regardless of the launch directory. A trusted server setting `BAMBU_NATIVE_HELPER` can select an alternate executable.
 
-For X2D, `print_3mf` defaults to `connection_mode: "bambu_native"`; legacy `lan_mqtt_ftps` requests are redirected to it. Supply `ams_slots`, a complete project-level `ams_mapping`, or `auto_match_ams: true`. A job that uses only one external spool requires explicit `use_ams: false`; a job mixing AMS trays with the external spools maps them as `254` (left/deputy nozzle) and `255` (right/main nozzle). Raw `ams_mapping2` and nozzle/extra-option overrides are rejected before dispatch; the server derives both AMS representations from the checked structured mapping. Model/nozzle/material inspection and fresh printer-state checks apply before the helper receives a private snapshot. The native helper requests fresh shared printer-state authorization immediately before each print submission, including a certificate retry, and before checked heating, resume, or error-clearing commands; custom helpers must support this handshake. Stop and heater-off remain available without preflight. Native upload-only requests use the same all-plate inspection as FTPS uploads. They accept `project_name`, `preset_name`, `bed_type`, and an existing `plate_index`; AMS, nozzle, and calibration print options are rejected. Use `print_3mf` for checked print settings.
+For X2D, `print_3mf` defaults to `connection_mode: "bambu_native"`; legacy `lan_mqtt_ftps` requests are redirected to it. Supply `ams_slots`, a complete project-level `ams_mapping`, or `auto_match_ams: true`. A job that uses only one external spool requires explicit `use_ams: false`; a job mixing AMS trays with the external spools maps them as `254` (left nozzle) and `255` (right nozzle). Raw `ams_mapping2` and nozzle/extra-option overrides are rejected before dispatch; the server derives both AMS representations from the checked structured mapping. Model/nozzle/material inspection and fresh printer-state checks apply before the helper receives a private snapshot. The native helper requests fresh shared printer-state authorization immediately before each print submission, including a certificate retry, and before checked heating, resume, or error-clearing commands; custom helpers must support this handshake. Stop and heater-off remain available without preflight. Native upload-only requests use the same all-plate inspection as FTPS uploads. They accept `project_name`, `preset_name`, `bed_type`, and an existing `plate_index`; AMS, nozzle, and calibration print options are rejected. Use `print_3mf` for checked print settings.
 
 X1C can opt in to the same route with `connection_mode: "bambu_native"` on `print_3mf` or `upload_file`; its default stays `lan_mqtt_ftps` and nothing is redirected. Use it when the printer refuses direct FTPS uploads: an X1C on firmware 01.12.00.00 (LAN Only and Developer Mode on, a ready writable SD card) answered every FTPS `STOR` with `553 Could not create file.` while Bambu Studio printed normally, and an X1C `print_3mf` or `upload_file` that fails with 553 now names this route. The same inspection, AMS mapping and fresh printer-state checks apply. Native X1C printing requires a freshly reported ready SD card or USB stick unless fresh status advertises internal-printing support (`fun2` bit 0, as Bambu Studio reads it). Explicit or environment eMMC requests without that capability are refused, and storage readiness/capability is rechecked before dispatch. That X1C completed a native print on macOS (AMS slot, SD card storage); Linux and other X1C firmware are untested, and X1E is not enabled. Native controls (`x2d_native_control`, native heating and error clearing) remain X2D-only: an X1C job is stopped, paused and resumed over direct MQTT, even when the request names `bambu_native`.
 
 The helper waits for connection/certificate exchange and retries only the initial `-4030` send once. Rebuild the helper after upgrading to receive the teardown fix. A successful dispatch receipt ends the helper before plug-in cleanup can turn an accepted job into an error. If an older/custom helper crashes after dispatch, the server reports uncertainty: check the printer state and job name before retrying, because resending can duplicate a print. Previous hardware testing reached `RUNNING` on X2D; this revision is validated with mocked transport regressions and clean installs, not a new physical print. `bambu_connect` is an optional macOS handoff for user review in Bambu Connect and does not start a print. Native task, heater, and error controls retain the common safety checks; raw controls cannot bypass them. Request cancellation, stop, and heater-off interrupt pending native helpers; the server waits for process exit before releasing a checked file. A command already sent to the printer cannot be recalled by cancelling the request, so verify printer state before retrying.
+
+#### Experimental signed MQTT project route
+
+Select `connection_mode: "signed_mqtt"` explicitly on a supported tool or configure it as the default. Configure signed controls and the selected local or cloud writer, and set `BAMBU_PRINTER_TLS_CA_FILE` to an absolute printer-storage TLS CA file. This CA is separate from application signing and device attestation trust. `get_agent_readiness` reports whether an absolute path is configured, not whether the file or TLS connection is valid.
+
+The route accepts inspected 3MF projects, including `.gcode.3mf`. Use `upload_file` for upload-only; `upload_gcode` accepts raw G-code and refuses this route. Existing routes retain their own formats. It checks storage capability and a unique internal filename, uploads, requires terminal acknowledgement, and verifies readback size and SHA-256 against the checked local artifact. Printing then performs final fresh preflight and publishes the signed project command once. Unsupported capabilities, mappings or TLS fail closed; there is no automatic route fallback, file deletion or replay after an uncertain publish. Printer and firmware support is not universal.
+
+This candidate has focused synthetic and MCP fixture coverage. One private X2D trial on firmware 01.02.00.00 verified upload readback and reached FINISH through signed-cloud dispatch; camera images showed first-layer deposition and the completed fixture on the plate. Hands-on physical quality and fit remain unverified; other models and firmware are not qualified. This does not qualify the separate native-helper route. The four-client audit remains required before an upstream PR. The separate native SDK -26 readiness refusal does not establish that the application signing keys are invalid. Protocol facts were informed by independent [port 6000 research](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/06.04-port-6000.md) and [print ABI research](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/08.08-print-abi.md), without copying their implementation.
 
 #### X2D native transport (Linux)
 
@@ -1546,7 +1610,7 @@ Resources follow the MCP resource protocol and can be read by calling `ReadResou
 
 ### Printer resources
 
-- `printer://{host}/status` -- Current printer status. Equivalent to calling `get_printer_status`. Returns a JSON object with temperature, progress, layer, AMS, and raw state data.
+- `printer://{host}/status` -- Current printer status. Returns the full display status with temperature, progress, layer, AMS, and raw state data; equivalent to `get_printer_status` with `detail: "full"`.
 
 - `printer://{host}/files` -- File listing for the printer's SD card. Equivalent to calling `list_printer_files`. Returns files grouped by directory.
 
@@ -1592,7 +1656,7 @@ Understanding these constraints will help you avoid frustrating errors and set a
 
 6. **Only hidden or informational HMS entries let an operation proceed.** Fatal, serious and common HMS entries block printing, heating and resume. The exceptions are info-level entries and serious or common entries that Bambu lists for the exact printer model with empty text: the printer screen, Bambu Studio and Bambu Handy never show those, and the printer keeps printing with them. An X2D, for example, raises the hidden camera code `HMS 0500-0600-0002-0070` at every boot. The list comes from the bundled HMS tables of a pinned Bambu Studio commit (`scripts/generate-hidden-hms.mjs`), selected by the printer's serial prefix as Bambu Studio does, and covers X2D, P2S, H2D, H2D Pro, H2S and H2C. Each model's own table decides: `0500-0600-0002-0070` is hidden in the X2D table, but the P2S table does not list it, so it still blocks a P2S. If Bambu later publishes text for a listed code, the gate keeps passing it until the list is regenerated from a newer Studio release. The print preflight names any hidden entry it passes, and the first check that passes each one logs it on stderr, so headless runs still record it. `clear_hms_errors` leaves hidden entries alone. Unlisted codes and other models' tables never qualify.
 
-7. **Network requirements depend on the path.** Direct MQTT/FTPS tools require local reachability and compatible LAN/Developer Mode settings. FULU bridge cloud jobs use BambuNetwork and require its runtime, internet access, and authentication. Standard status, camera, file, and control tools remain local; bridge printing does not turn them into cloud tools.
+7. **Network requirements depend on the path.** Direct MQTT/FTPS tools require local reachability and model- and firmware-compatible settings; legacy unsigned LAN, signed local/cloud and native routes have different prerequisites. FULU bridge cloud jobs use BambuNetwork and require its runtime, internet access, and authentication. When signed controls are selected, supported typed commands publish through the chosen local or cloud route. That selection does not move existing status, camera or file-transfer operations to the cloud; native and bridge file delivery use their separately documented routes.
 
 8. **Self-signed TLS certificate.** The printer's FTPS server uses a self-signed certificate. The `basic-ftp` client is configured with `rejectUnauthorized: false` to accept it. This is standard for local network Bambu connections but assumes a trusted local network environment.
 

@@ -1,5 +1,98 @@
 # Changelog
 
+## Unreleased
+
+- X2D plates sliced with nozzles of different sizes (for example left 0.6 mm, right 0.4 mm) that print from both nozzles are now inspected. The plate JSON's single `nozzle_diameter` is the slicer's `nozzle_diameter.get_at(first_extruder)`, where `first_extruder` is the first filament the plate prints; it is now checked as exactly that. Before, it was read as a nozzle number and only one-filament plates passed, so a TPU plus support-interface plate was refused with "cannot establish its first logical extruder". The per-nozzle sizes still come from the plate's headers and physical extruder map.
+- An X2D plate's nozzle sizes, materials and flows are given in firmware nozzle order whenever its physical extruder map is known, not only for mixed sizes, so each lines up with the printer's nozzle of that number. The inspection also gives `printedNozzleIndices`: the firmware nozzles the plate's used filaments are bound to.
+- The fresh printer check before a print, upload or resume checks only the nozzles a plate prints with when the inspection names them. A left-nozzle-only plate sliced with 0.6 mm on both nozzles no longer needs a 0.6 mm hotend on the right.
+
+- The X2D filament-change flush (`M620.10 ... T<flush temperature>`) that runs before any filament is active is now checked against the filaments the selected plate prints with, when the plate lists them. Before, it was checked against every filament in the project, so a PETG-only plate was refused with a PLA limit because the project also held a PLA the plate never uses. A plate that does print the PLA keeps the PLA limit, and every other heat with no known filament (`M104 S270`, `M104 T1`, `M620.17`) is still checked against every project filament.
+
+- Which nozzle is the main one is now a fact of each printer model, kept in one place (`src/printers/nozzle-layout.ts`, from the slicer's machine presets): the right nozzle on the H2D, H2D Pro and H2C, and the left, direct-drive nozzle on the X2D, whose right nozzle is a Bowden auxiliary. The filament inventory's `physical_extruder.role` follows it, so an X2D's left external spool (254) reads `main` and its right one (255) `deputy`; positions and tray numbers are unchanged. An AMS tray on a two-nozzle printer now also reports `physical_extruder`, read from the nozzle its unit says it is plugged into, and the compact status gives each nozzle's `role`. A host can import `nozzleLayout`, `physicalExtruder`, `externalTrayExtruder` and `amsFeedExtruders` from that module.
+
+- A host that embeds the server now gets the pictures a tool returns: `callTool`'s result has `images` (base64 data with its MIME type), so a host can show a `remote_camera_snapshot` frame or a cover image. Before, only the text and structured result came back and the picture was dropped.
+
+- With `BAMBU_SIGNING_AUTO_RENEW=true`, valid signing files that an operator placed in the signing folder (with no managed generation) are used as they are again. Before, every signed request was refused with `SIGNING_MANAGED_SOURCE_UNAVAILABLE`, because the server tried to renew them and had nothing to renew from. It now only warns when such files expire within 7 days; files that are missing or invalid are still refused.
+
+- A host that embeds the server can keep some of its tools, prompts and resources off its endpoint (`hiddenTools`, `hiddenPrompts`, `hiddenResources` in `ServerOptions`) and replace its instructions to clients (`instructions`). Hidden items are left out of the lists, `get_agent_guide`'s topics and its task index, and are refused for clients; the host still reaches them through `callTool` and `readTool`.
+
+- With printers coming only from the Bambu account, `get_agent_readiness` now counts the default printer's address, serial, access code and model from the account instead of reporting them missing, and refreshes the account's printer list first. The `printer://` status, files and HMS resources list and read the account's default printer. The `remote_*` camera and file tools take an optional `printer` (or `bambu_serial`) and otherwise use the default printer, so `remote_camera_snapshot` works without a serial in the environment.
+
+- A host program can embed the server and add its own tools and background work as extensions (`new BambuPrinterMCPServer({ extensions })`, `ServerExtension` in `src/extensions.ts`). Extensions reach the printers through `callTool`, `readTool`, `printers()` and `sendAmsDrying`, which offers only AMS drying start and stop within the AMS limits. The print queue, `get_print_capabilities`, `printer_equipment`, `printer_maintenance`, automatic AMS drying and their Home Assistant link, added earlier in this unreleased cycle, moved out to such a host and are no longer part of this package.
+
+- The artifact store and Orca outbox can be lab-app shared folders: a root that is setgid `2770` for its share group, owned by the server or root, is accepted (others still may not write). When the outbox root is setgid, exports are checked against its own group, since each lab-app share has a separate group. Folders the server creates below the root stay `2750`.
+
+- Under Home Lab's lab-app (`LABAPP_URL` and `LABAPP_TOKEN` set), HTTPS uploads go through lab-app's own uploads. `workspace_upload_begin_https` asks lab-app for a one-use link for the registered `model` upload (tied to the workspace and upload IDs) and returns its URL and a ready `send_with` curl command. lab-app saves the file in `BAMBU_UPLOAD_INCOMING_DIR` and calls `POST /hooks/model` with `LABAPP_TOKEN`; the server checks the size and SHA-256 against the reservation, copies the bytes in and deletes the saved file, and `workspace_upload_finish` then publishes it as before. A refused callback leaves the link usable until it expires. The server no longer serves its own `/upload/<ticket>` route under lab-app, and aborting an unused upload still cancels its link.
+
+- The HTTP server can run behind a platform that signs callers in itself. With `MCP_HTTP_PLATFORM_AUTH=1` it needs no bearer token or Host allowlist; it admits a request only when it carries the platform's `X-Auth-User` header, limited to the users in `MCP_HTTP_PLATFORM_USERS` when that is set. A one-use HTTPS upload URL is still accepted without the header, since the URL is its own credential. Do not set it unless only the platform can reach the server.
+
+- Every printer on the signed-in Bambu account is now added to the server's printer list by itself, with its name, serial, model and current LAN access code from the account and its LAN address from its own cloud report. A printer added to or removed from the account needs no setting change. Printers set up by environment or `BAMBU_PRINTERS(_FILE)` keep their values. `list_configured_printers` shows each printer's `source` and any `account_error`. `BAMBU_ACCOUNT_PRINTERS=false` turns this off.
+
+- Compact `get_printer_status` output is now shorter: it is sent as one-line JSON instead of indented JSON, and empty external spool holders (no material reported) are left out of `slots`. On an X2D this roughly halves the text an agent reads per status check. `detail: "full"` is unchanged.
+
+- Signed controls now work with a printer whose certificate is issued directly by Bambu's older root (an A1, issued by `BBL CA`). That root carries no key usage extension, which strict verification refused. When the certificate lacking it is one of the configured device trust certificates, not one the printer sent, the chain is verified again without strict mode; signature, path, date, critical-extension and serial checks still apply. A failed printer certificate check now also says OpenSSL's reason and the issuer.
+
+- Let one server control several printers. List extra printers in `BAMBU_PRINTERS` or `BAMBU_PRINTERS_FILE` (access codes from a file or environment variable), pick one with the new `printer` argument on every printer tool, and see them with `list_configured_printers`. The configured printer stays the default, and calls without `printer` behave as before.
+
+- Add `workspace_export_print_plates` to the separate Orca service. It exports selected source plates individually rather than relying on an all-plates archive, waits for GUI settlement, rejects a malformed or filament-unassigned retained source plate archive and returns immutable shared-outbox receipts with zero-based printer inspection selectors for partial successes. It cannot inspect, upload or dispatch a printer job.
+
+- Allow workspace imports from public HTTPS sources by default, including MakerWorld links that redirect to short-lived object URLs. Every hop remains DNS-pinned and rejects unsafe addresses, credentials, non-HTTPS schemes, unsupported ports and excess redirects; `BAMBU_ARTIFACT_TRUSTED_HOSTS` optionally restricts egress to literal hosts. Client-local paths still require an attachment-capable client or resumable upload bridge.
+
+- Add optional shared workspace file staging and verified Orca export adoption, with bounded transfers and existing print safety gates preserved. The current Node suite passes 1,604 tests with 29 skips, and the installed npm and MCPB packages pass isolated workspace checks. The Orca fixture passes 56 Linux tests; an isolated shared-mount slice and hash-matched adoption passed without dispatch. The managed services are deployed; an actual user-client attachment handoff remains unverified.
+
+### Changed
+
+- Default `get_printer_status` to compact; clients needing the previous raw and structured response must request `detail: "full"`.
+
+### Added
+
+- Add an unreleased, explicitly confirmed completed-job provider-reference reprint route with optional current-slot selection, preserved original nozzle binding and fresh printer preflight. It does not reslice or inspect original G-code bytes; uncertain task dispatch is not replayed. This candidate is not live-qualified.
+
+- Add explicit remote TUTK camera snapshots, bounded file browsing and checked workspace downloads through packaged direct networking, with request-scoped cleanup and shared operation locking. The private direct deployment passed one normal authenticated camera, list and download call; download response and artifact metadata matched the expected digest, without an independent post-publication byte readback.
+
+- Add optional provisioning from a verified operator-supplied Handy APK, private managed signing generations and expiry-based renewal, retaining direct PEM configuration and persistent sequence state.
+
+- Add explicit cloud-file print dispatch with account project upload and a single signed task request that also creates the account history entry; preserve artifact inspection, fresh printer preflight and no automatic replay.
+
+- Add account Filament Manager operations with explicit spool and slot identities, and on-demand cloud print history for the configured printer. Use the existing account session and surface denied or uncertain writes without retrying.
+
+- Add unified read-only spool rows with source-attributed load state and quantities, while keeping unidentified holders separate and preserving existing inventory fields.
+
+- Add read-only printer and account filament inventory with exact RFID-to-tray UUID matching and explicit unavailable cloud results. Weights and occupancy remain reported, not physical proof; the account API requires live qualification.
+
+- Prepare a separate Orca workspace runtime for the selected official development MCP and X2D profiles. Durable workspace IDs coordinate a single on-demand GUI worker with checkpoint/recovery, a private Unix socket gateway and no direct printer network. The corrected source build and runtime reached readiness and completed an isolated X2D slice and export. A later actual-image trial verified two clean closes, checkpoint and same-ID restore. The managed service and public OAuth metadata are deployed; a fresh-client slicer tool invocation remains unverified.
+
+- Add the candidate explicit `signed_mqtt` 3MF route: separately configured printer-storage TLS, capability and collision checks, upload and full size/SHA-256 readback, followed by checked signed MQTT project dispatch. `upload_file` supports upload-only; raw `upload_gcode` refuses this route. No automatic fallback or replay; a private X2D trial observed upload readback and a completed job, while wider model and physical-fit qualification remain open.
+
+- Add `get_printer_status({fresh:true})` for read-only fresh MQTT identity, state and error telemetry with a matching printer-returned serial and observation timestamps. Status now defaults to compact; request `detail: "full"` for the former detailed response. Preserve existing internal print preflight behavior; this read does not authorize dispatch.
+
+- Share one printer backend across stateless HTTP requests and add a private-token stdio-to-HTTP relay. Idle clients no longer occupy server session slots; legacy clients hold signed compatibility metadata, while modern clients use bounded operation continuations for confirmation. `MCP_HTTP_STATEFUL` must be absent or false; true fails startup. The relay recovers confirmed expired tickets for safe discovery only and never replays tool calls. Cancellation and client cleanup do not shut down the shared backend. The full suite passes 1,582 tests with 30 skips; Codex and Claude Code CLI metadata discovery passes through native HTTP and the relay. The private Linux service started and authenticated Codex metadata discovery succeeded; broader controls, printing and Claude Desktop GUI integration remain unverified.
+- Add opt-in signed local and cloud MQTT controls with operator-provided signing material, independent device trust and an explicitly initialized persistent counter. Fail closed when signing prerequisites are missing; keep native file transfer separate and do not automatically replay uncertain dispatches.
+- Add optional Bambu account login through a temporary loopback browser, local session status and logout, and live bound-printer listing. Account authentication can supply signed cloud credentials; tokens are not returned by the tools.
+- Add `get_agent_guide`, task resources and `get_agent_readiness` for discoverable workflows, configuration metadata and local-only readiness. Existing `counterpart/1` setup fields remain unchanged.
+
+- Prepare Dockerfile and Compose packaging for a shared HTTP backend behind a separately managed secure proxy. Avoid eager AJV creation and retained schema caches with lazy, transient validation, and clear the SDK timer on close. A metadata-only benchmark verifies zero idle protocol contexts, not flat memory use.
+
+### Fixed
+
+- Validate mixed-nozzle X2D exports by mapping logical nozzle declarations to firmware IDs. Cross-check a scalar plate diameter against the selected filament’s first extruder and retain the full live nozzle checks.
+
+- Accept Bambu Studio 2.9's exact dual-nozzle wipe-tower `M104 T<heater> S<target> N0 W|C` marker form, while retaining physical-nozzle, hardware and material temperature validation. Numeric, incomplete and mixed marker variants remain rejected.
+
+- Accept the opaque received storage-frame header byte observed to vary on valid list replies, while validating the frame marker, channel and correlated inner reply. Sending and TLS, authentication, integrity and deadline checks remain unchanged. Read-only list evidence does not establish an upload or print.
+
+- Accept the opaque reserved field in received printer-storage frame headers while keeping outgoing reserved fields zero and retaining strict TLS, expected frame magic, login acknowledgement, integrity and deadline checks. The first private upload-only attempt failed at login before an upload receipt; no print or live upload qualification is implied.
+
+- Align the MQTT transport connection timeout with the existing 10-second connection bound and report sanitized connection diagnostics for initial or confirmation print safety checks. An in-memory delayed-CONNACK fixture reproduced the earlier 2-second timeout mechanism; it does not establish the cause of any live failure. No automatic retry or safety bypass is added.
+
+- Bound native-print safety collection and helper execution, prevent late authorization after expiry, and retain allowlisted native diagnostics in existing errors. Require an unambiguous success receipt for the latest authorized attempt. A missing flight record or helper receipt does not prove an uncertain dispatch was not sent; no automatic replay is added.
+
+- Accept up to eight CA certificates in an operator-provided device trust bundle, independently of the six-certificate chain limit. Preserve the existing size, trust and certificate-validation checks.
+
+Synthetic, mocked and local MCP protocol coverage is supplemented by one authorized private X2D signed-cloud part-fan trial: fresh raw telemetry changed after an acknowledged 20% request and returned to zero after an acknowledged restoration. Raw values do not establish RPM or rotation. This does not qualify other controls, models or firmware, account login, native upload or printing, heating, motion or physical printing; an upstream PR remains subject to the four-client audit.
+
+A separate Linux backend trial observed fresh matching X2D identity, FINISH, zero print error and no HMS entries. A signed 20% part-fan request returned a receipt and raw telemetry changed from 0 to 3/2. The first restoration outcome was uncertain; after a fresh same-job guard, a new 0% request returned a receipt and delayed fresh telemetry reported 0. Raw values do not establish RPM or rotation; this trial did not exercise printing, heating or motion.
+
 ## [1.1.94] – 2026-11-12
 
 ### Added

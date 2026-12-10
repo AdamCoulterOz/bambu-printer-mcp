@@ -23,12 +23,29 @@ export interface RemoteDeclaration {
 export const REMOTE_META_KEY = "counterpart/remote";
 
 export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
+  workspace_status: "read",
+  workspace_artifact_info: "read",
+  workspace_artifact_read: "read",
+  workspace_create: "design",
+  workspace_attach: "design",
+  workspace_import_file: "design",
+  workspace_upload_begin: "design",
+  workspace_upload_begin_https: "design",
+  workspace_upload_chunk: "design",
+  workspace_upload_finish: "design",
+  workspace_adopt_export: "design",
+  workspace_upload_abort: "control",
+  workspace_delete: "control",
+  workspace_artifact_delete: "control",
   // read
+  get_agent_readiness: "read",
+  get_agent_guide: "read",
   counterpart_discover_printers: "read",
   counterpart_setup_fields: "read",
   counterpart_propose_filaments: "read",
   get_printer_status: "read",
   get_printer_filaments: "read",
+  get_filament_inventory: "raw",
   resolve_3mf_ams_slots: "read",
   list_3mf_plate_objects: "read",
   list_3mf_plates: "read",
@@ -36,6 +53,13 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   list_templates: "read",
   list_printer_files: "read",
   camera_frame: "read",
+  remote_camera_snapshot: "control",
+  remote_list_files: "control",
+  remote_download_file: "control",
+  remote_upload_file: "control",
+  remote_delete_file: "control",
+  remote_archive_members: "control",
+  remote_archive_extract: "control",
   camera_snapshot: "read",
   inspect_print_file: "read",
   blender_mcp_status: "read",
@@ -92,7 +116,20 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   print_collar_charm: "print",
   merge_vertices: "print",
   center_model: "print",
-  // raw
+  // raw: account administration and account-wide discovery are server-global.
+  account_status: "raw",
+  account_login: "raw",
+  account_cancel_login: "raw",
+  account_list_printers: "raw",
+  list_configured_printers: "read",
+  account_list_filament_inventory: "raw",
+  account_cloud_print_history: "raw",
+  account_cloud_print_thumbnail: "raw",
+  account_reprint_cloud_task: "print",
+  account_reprint_hold: "control",
+  account_setup_signing: "raw",
+  account_filament_manager: "raw",
+  account_logout: "raw",
   save_template: "raw",
   bambu_network_call: "raw",
   upload_gcode: "raw",
@@ -115,7 +152,7 @@ const RAISED_BY: Readonly<Record<string, Record<string, RemoteScope>>> = {
  * account and credentials, its hardware, and the programs it runs.
  */
 export const CONFIG_ARGUMENTS: ReadonlySet<string> = new Set([
-  "host", "port", "api_key", "username", "password", "dev_ip", "dev_id", "bambu_serial", "bambu_token", "user_info",
+  "host", "port", "api_key", "username", "password", "dev_ip", "dev_id", "bambu_serial", "bambu_token", "printer", "user_info",
   "country_code", "connection_type", "connection_mode", "route", "bambu_model", "nozzle_diameter", "nozzle_diameters",
   "bridge_command", "slicer_path", "slicer_type", "ffmpeg_path", "plugin_dir", "runtime_dir", "template_dir",
   "config_filename", "bambu_network_method", "use_ssl_for_mqtt", "use_ssl_for_ftp", "extra_options",
@@ -129,6 +166,7 @@ const FILE_ARGUMENTS: ReadonlySet<string> = new Set(["filament_profile", "slicer
 const isPath = (key: string) => /(?:path|dir|directory|_file)$/.test(key) || FILE_ARGUMENTS.has(key);
 
 function kindOf(tool: string, key: string, depth: number): ArgumentKind | undefined {
+  if (tool === "account_login" && depth === 0 && key === "region") return "config";
   if (tool === "cad_check_fit" && depth === 0 && ["model", "reference"].includes(key)) return "path";
   // counterpart_print_route's own `route` is the connection the caller chooses.
   if ((CONFIG_ARGUMENTS.has(key) && !(key === "route" && tool === "counterpart_print_route")) || /config_dir$/.test(key)) return "config";

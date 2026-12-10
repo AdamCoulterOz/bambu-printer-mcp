@@ -2,6 +2,10 @@
 
 Thank you to everyone who builds, tests, reports problems, and shares real printer evidence. The project is stronger because of your work!
 
+## Independent protocol research
+
+[ClusterM and open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking) documented [port 6000 storage](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/06.04-port-6000.md) and the [print ABI](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/08.08-print-abi.md). The candidate route uses independently implemented protocol facts; this acknowledgement does not imply their endorsement or a live qualification of this server.
+
 ## Release contributions
 
 | Contributor | Contribution |
@@ -58,6 +62,8 @@ See the [full contribution history](https://github.com/DMontgomery40/bambu-print
 Special thanks to [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/watch?v=1jhRqgHxEP8), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab) for their work supporting user control and interoperable tools. We support open-source software, repair rights, and a local print workflow that does not require Bambu Studio, Bambu Connect, or Bambu Cloud.
 
 This is community recognition, separate from code authorship in this repository. The optional FULU bridge uses Bambu's networking runtime; see the [FULU setup guide](./docs/FULU.md) for the direct LAN alternative and current validation limits.
+
+Thanks to [ClusterM and open-bamboo-networking](https://github.com/ClusterM/open-bamboo-networking) for the published [MQTT field encryption](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/10.03-mqtt-field-encryption.md) and [signing](https://github.com/ClusterM/open-bamboo-networking/blob/master/research/10.04-mqtt-signing.md) protocol research used as input to this fork's independent TypeScript implementation. Its validation uses synthetic fixtures and does not establish device acceptance or physical printing.
 
 Thanks to the [MQTT.js contributors](https://github.com/mqttjs/MQTT.js/releases/tag/v5.16.1), [proxy-addr maintainers](https://github.com/jshttp/proxy-addr/releases/tag/v2.0.8), and [source-map-js maintainers](https://github.com/7rulnik/source-map-js) for the reconnect and security fixes incorporated in 1.1.31. This recognizes upstream dependency work separately from authorship in this repository.
 

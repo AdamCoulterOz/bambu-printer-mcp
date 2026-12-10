@@ -1,8 +1,12 @@
 import { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
+export interface FreshPrinterStatusOptions {
+    /** Identity probes require a printer-returned serial as well as an observed model. */
+    requireObservedSerial?: boolean;
+}
 /** Only raw reports received after this request are evidence. Never read printer.data here. */
-export declare function readFreshPrinterStatus(printer: BambuClient, serial: string, timeoutMs?: number): Promise<any>;
+export declare function readFreshPrinterStatus(printer: BambuClient, serial: string, timeoutMs?: number, options?: FreshPrinterStatusOptions): Promise<any>;
 export interface PrinterStateRequirements {
     model: string;
     nozzleDiameters: number[];
@@ -19,10 +23,15 @@ export interface PrinterStateRequirements {
     verifyMaterials?: boolean;
     /** Zero-based firmware nozzle indices corresponding positionally to nozzleDiameters. */
     usedNozzleIndices?: number[];
+    /**
+     * The firmware nozzles an inspected plate prints with, when nozzleDiameters (and nozzle types and flows) list every
+     * nozzle in firmware order. Only these are checked: a nozzle the plate never prints with may hold any hotend.
+     */
+    printedNozzleIndices?: number[];
     nozzleTypes?: string[];
     nozzleFlows?: string[];
 }
-interface ReportedNozzle {
+export interface ReportedNozzle {
     index: number;
     diameter: number;
     type?: string;
@@ -59,8 +68,11 @@ export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
 export declare function isFinishedIdleJob(raw: Record<string, any>, model: string): boolean;
+export declare const nozzleToken: (value: unknown) => string;
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
 export declare function unchippedNozzles(raw: unknown): number[];
+/** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
+export declare function reportedNozzles(raw: Record<string, any>): ReportedNozzle[];
 export type HmsEntry = {
     attr: number;
     code: number;
@@ -93,8 +105,7 @@ export declare function hiddenHmsKeys(raw: unknown, serial: string, model: strin
  */
 export declare const PAUSE_NOTICE = 50364435;
 export declare function isPauseNotice(raw: Record<string, any>, requireIdle: boolean): boolean;
-/** Verifies reported configuration, not a physical nozzle/spool inspection. */
-export declare function validatePrinterState(status: any, requirements: PrinterStateRequirements): ValidatedPrinterState;
+export declare function validatePrinterState(status: any, given: PrinterStateRequirements): ValidatedPrinterState;
 /** Manual M104 cannot remap filament slots. Validate the material already at the nozzle. */
 export declare function manualHeatingRequirements(status: any, model: string, nozzleDiameter: number, material: string): PrinterStateRequirements;
 export type ExternalStorageState = "none" | "normal" | "abnormal" | "readonly";

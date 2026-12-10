@@ -17,7 +17,7 @@ const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href
 
 // Exercise platform dispatch on every CI OS. Only the OS selector and transport
 // boundaries are mocked; file inspection, AMS validation and preflight are real.
-async function server(t, { platform = "darwin", model = "x2d", state = "IDLE", gcode = "G1 X0 Y0\n", decline = false, helperDelay = 0, ignoreTerm = false, dispatchState, dispatchError, installedHelper = true, installedPlugin = true, tunnelLibrary = true, arch = "x64", unpinnedOptIn = true, helperFails = false, crashAfterDispatch = false, mqttFails = false, mqttHangs = false, mqttDelay = 0, mqttFirstConnectionOffline = false, hms = [], storage = {}, dispatchStorage, env = {}, printer = "x2d", resumeAfterPrint = false } = {}) {
+async function server(t, { platform = "darwin", model = "x2d", state = "IDLE", gcode = "G1 X0 Y0\n", decline = false, helperDelay = 0, ignoreTerm = false, dispatchState, dispatchError, installedHelper = true, installedPlugin = true, tunnelLibrary = true, arch = "x64", unpinnedOptIn = true, helperFails = false, crashAfterDispatch = false, mqttFails = false, mqttHangs = false, mqttDelay = 0, mqttFirstConnectionOffline = false, hms = [], storage = {}, dispatchStorage, env = {}, printer = "x2d", resumeAfterPrint = false, safetyConnectionFailAt = 0, signedInternal = false, missingNozzleMapping = false } = {}) {
   // The printer the plate is sliced for and the fresh report describes; model only sets BAMBU_MODEL.
   const x1c = printer === "x1c";
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-test-"));
@@ -67,12 +67,12 @@ console.log('native_print result=0');
   zip.file("3D/3dmodel.model", '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>');
   zip.file("Metadata/plate_1.gcode", x1c
     ? `; printer_model = Bambu Lab X1 Carbon\n; nozzle_diameter = 0.4\n; filament_type = PLA\n; curr_bed_type = Textured PEI Plate\n; filament_colour = #FFFFFF\n${gcode}`
-    : `; printer_model = Bambu Lab X2D\n; nozzle_diameter = 0.4;0.4\n; filament_type = PLA\n; filament_map = 1\n; physical_extruder_map = 1,0\n; curr_bed_type = Textured PEI Plate\n; filament_colour = #FFFFFF\n${gcode}`);
+    : `; printer_model = Bambu Lab X2D\n; nozzle_diameter = 0.4;0.4\n; filament_type = PLA\n; filament_map = 1\n${missingNozzleMapping ? "" : "; physical_extruder_map = 1,0\n"}; curr_bed_type = Textured PEI Plate\n; filament_colour = #FFFFFF\n${gcode}`);
   zip.file("Metadata/plate_1.json", JSON.stringify({ filament_ids: [0] }));
   await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
   const preload = `
     import { appendFileSync, readFileSync, copyFileSync } from 'node:fs';
-    import { BambuImplementation } from ${JSON.stringify(printerModule)};
+    import { BambuImplementation, PrinterMqttConnectionError } from ${JSON.stringify(printerModule)};
     Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
     Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} });
     const record = kind => appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({kind})+'\\n');
@@ -116,8 +116,15 @@ console.log('native_print result=0');
     };
     BambuImplementation.prototype.ftpUpload = async () => { record('ftp'); throw new Error('unexpected FTPS'); };
     BambuImplementation.prototype.disconnectAll = async () => { record('disconnect'); };
+    let safetyCalls = 0;
     BambuImplementation.prototype.getSafetyStatus = async (_host, serial) => {
       record('status');
+      safetyCalls++;
+      if (${safetyConnectionFailAt} === safetyCalls) {
+        const error = new PrinterMqttConnectionError({phase:'connect',reason:'offline',elapsedMs:2014,connectTimeoutMs:10000});
+        error.untrustedPrivateDetail = 'PRIVATE_SECRET_DO_NOT_RETURN';
+        throw error;
+      }
       const helperStarted = readFileSync(${JSON.stringify(eventsFile)}, 'utf8').includes('helper');
       const completed = readFileSync(${JSON.stringify(eventsFile)}, 'utf8').includes('dispatched');
       const job = completed && ${resumeAfterPrint} ? JSON.parse(readFileSync(${JSON.stringify(eventsFile)}, 'utf8').trim().split('\\n').find(line => JSON.parse(line).kind === 'helper')) : undefined;
@@ -129,9 +136,11 @@ console.log('native_print result=0');
         observation:{source:'mqtt',requestedAt:Date.now()-1,receivedAt:Date.now(),identitySource:'report'} };
     };
   `;
+  const signedCa = path.join(dir, "test-ca.pem");
+  await fs.writeFile(signedCa, "test trust");
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, entry], cwd: dir,
+    args: [...(signedInternal ? ["--experimental-loader", fileURLToPath(new URL(env.SIGNED_CLOUD_TEST ? "./cloud-print-loader.mjs" : "./signed-internal-loader.mjs", import.meta.url))] : []), "--import", `data:text/javascript,${encodeURIComponent(preload)}`, entry], cwd: dir,
     env: { ...process.env, MCP_TRANSPORT: "stdio", BAMBU_MODEL: model, BAMBU_PRINTER_MODEL: "",
       BAMBU_PRINTER_HOST: "127.0.0.1", BAMBU_PRINTER_SERIAL: x1c ? "00MTEST" : "20PTEST", BAMBU_PRINTER_ACCESS_TOKEN: "DUMMY",
       // An empty private home keeps a developer's real Linux setup out of the test.
@@ -140,7 +149,8 @@ console.log('native_print result=0');
       ...(unpinnedOptIn ? UNPINNED_PLUGIN_ENV : { BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN: "" }),
       BAMBU_DEFAULT_CONNECTION_MODE: "", BAMBU_EMERGENCY_MQTT_TIMEOUT_MS: "500", BAMBU_NATIVE_TRY_EMMC_PRINT: undefined,
       // Each server keeps its own resume records: a job another test started must never be resumable here.
-      BAMBU_RESUME_STATE_DIR: await trackedMkdtemp(path.join(os.tmpdir(), "bambu-resume-server-")), ...env }, stderr: "pipe",
+      BAMBU_RESUME_STATE_DIR: await trackedMkdtemp(path.join(os.tmpdir(), "bambu-resume-server-")),
+      ...(signedInternal ? { SIGNED_TEST_LOG:eventsFile, BAMBU_SIGNED_CONTROLS:"true", BAMBU_SIGNING_DIR:dir, BAMBU_SIGNING_DEVICE_CA_FILE:signedCa, BAMBU_SIGNING_STATE_DIR:dir, BAMBU_SIGNED_WRITE_TRANSPORT:"local", BAMBU_PRINTER_TLS_CA_FILE:signedCa } : {}), ...env }, stderr: "pipe",
   });
   const client = new Client({ name: "native-regression", version: "0" }, { capabilities: { elicitation: { form: {} } } });
   const prompts = [];
@@ -912,6 +922,8 @@ test('native helper failure after authorized print retains the exact unconfirmed
   const peer=await server(t,{crashAfterDispatch:true});
   const sent=await peer.print({connection_mode:'bambu_native',ams_slots:[0]});
   assert.equal(sent.isError,true);assert.equal(sent.structuredContent.printOutcome,'unknown');
+  assert.ok(sent.structuredContent.native_diagnostics);
+  assert.match(sent.structuredContent.suggestion,/do not automatically resend/i);
   assert.equal((await peer.events()).filter(e=>e.kind==='dispatched').length,1);
   const saved=await peer.client.callTool({name:'counterpart_print_record',arguments:{host:'127.0.0.1',bambu_serial:'20PTEST'}});
   assert.equal(saved.structuredContent.status,'recorded');
@@ -919,4 +931,246 @@ test('native helper failure after authorized print retains the exact unconfirmed
   assert.deepEqual(saved.structuredContent.record.dispatch.mapping,[0]);
   assert.equal(saved.structuredContent.record.dispatch.outcome,'unconfirmed');
   assert.equal(saved.structuredContent.physical.status,'unknown');
+});
+
+
+for (const [failureAt, stage] of [[1,'initial_safety'],[2,'confirmation_safety']]) test(`native print reports sanitized ${stage} connection failure without dispatch`,async t=>{
+  const s=await server(t,{safetyConnectionFailAt:failureAt});
+  const result=await s.print({connection_mode:'bambu_native',ams_slots:[0]});
+  assert.equal(result.isError,true);assert.equal(result.structuredContent.printOutcome,'not-sent');
+  assert.equal(result.structuredContent.retryable,false);assert.equal(result.structuredContent.safety_stage,stage);
+  assert.deepEqual(result.structuredContent.connection_diagnostics,{phase:'connect',reason:'offline',elapsedMs:2014,connectTimeoutMs:10000});
+  assert.match(result.structuredContent.suggestion,/fresh safety checks/i);assert.match(result.structuredContent.suggestion,/do not automatically resend/i);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_SECRET_DO_NOT_RETURN/);
+  const events=await s.events();assert.equal(events.filter(e=>e.kind==='status').length,failureAt);assert.equal(events.some(e=>e.kind==='helper'||e.kind==='ftp'||e.kind==='dispatched'),false);
+});
+
+test('shared MQTT connection errors retain independent preflight stages',async()=>{
+  const {PrinterMqttConnectionError}=await import('../dist/printers/bambu.js');
+  const shared=new PrinterMqttConnectionError({phase:'subscribe',reason:'offline',elapsedMs:9,connectTimeoutMs:10000});
+  const initial=shared.withSafetyStage('initial_safety'), confirmation=shared.withSafetyStage('confirmation_safety');
+  assert.notEqual(initial,shared);assert.notEqual(confirmation,shared);assert.notEqual(initial,confirmation);
+  assert.equal(shared.safetyStage,undefined);assert.equal(initial.safetyStage,'initial_safety');assert.equal(confirmation.safetyStage,'confirmation_safety');
+  assert.ok(Object.isFrozen(shared.diagnostics));assert.deepEqual(initial.diagnostics,confirmation.diagnostics);
+});
+
+
+test("signed internal print uses inspected X2D nozzle mapping and final safety gate", async t => {
+  const s = await server(t, {signedInternal:true});
+  const result = await s.client.callTool({name:"print_3mf",arguments:{three_mf_path:s.file,bambu_model:"x2d",connection_mode:"signed_mqtt",ams_slots:[0]}});
+  assert.notEqual(result.isError,true,JSON.stringify(result));
+  const events = (await fs.readFile(path.join(s.dir,"events.jsonl"),"utf8")).trim().split("\n").map(JSON.parse);
+  const uploaded=events.findIndex(e=>e.kind==="verified-upload"), signed=events.findIndex(e=>e.value?.signed?.command==="project_file");
+  assert.ok(uploaded>=0 && signed>uploaded); assert.ok(events.slice(uploaded+1,signed).some(e=>e.kind==="status"));
+  const cmd=events[signed].value.signed;
+  assert.deepEqual(cmd.nozzle_mapping,[1]); assert.deepEqual(cmd.ams_mapping,[0]); assert.equal(cmd.param,"Metadata/plate_1.gcode");
+  assert.match(cmd.url,/^brtc:\/\/emmc\/checked-/); assert.equal(cmd.md5,"from_sd_card");
+  assert.ok(!events.some(e=>e.kind==="ftp" || e.kind==="helper"));
+});
+
+test("signed internal failed final safety keeps receipt and sends no print command", async t => {
+  const s = await server(t, {signedInternal:true, safetyConnectionFailAt:3});
+  const result = await s.client.callTool({name:"print_3mf",arguments:{three_mf_path:s.file,bambu_model:"x2d",connection_mode:"signed_mqtt",ams_slots:[0]}});
+  assert.equal(result.isError,true); assert.equal(result.structuredContent.printOutcome,"not-sent");
+  assert.equal(result.structuredContent.verified_upload.verifiedBy,"readback");
+  const events=(await fs.readFile(path.join(s.dir,"events.jsonl"),"utf8")).trim().split("\n").map(JSON.parse);
+  assert.ok(events.some(e=>e.kind==="verified-upload")); assert.ok(!events.some(e=>e.value?.signed?.command==="project_file"));
+});
+
+test('signed internal failed publish preserves receipt and reports uncertain dispatch', async t => {
+  const s = await server(t, {signedInternal:true, env:{SIGNED_TEST_PUBLISH_FAIL:'1'}});
+  const result = await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_mqtt',ams_slots:[0]}});
+  assert.equal(result.isError,true); assert.equal(result.structuredContent.printOutcome,'unknown');
+  assert.equal(result.structuredContent.verified_upload.verifiedBy,'readback');
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(events.filter(e=>e.value?.signed?.command==='project_file').length,1);
+});
+
+test('signed internal upload_file inspects 3MF and never prints', async t => {
+  const s=await server(t, {signedInternal:true});
+  const result=await s.client.callTool({name:'upload_file',arguments:{filename:'safe.3mf',file_path:s.file,bambu_model:'x2d',connection_mode:'signed_mqtt'}});
+  assert.notEqual(result.isError,true,JSON.stringify(result));
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(events.some(e=>e.kind==='status')); assert.ok(events.some(e=>e.kind==='verified-upload'));
+  assert.ok(!events.some(e=>e.value?.signed || e.kind==='ftp' || e.kind==='helper'));
+});
+
+test('signed internal raw G-code upload refuses before transfer', async t => {
+  const s=await server(t, {signedInternal:true});
+  const result=await s.client.callTool({name:'upload_gcode',arguments:{filename:'safe.gcode',gcode:'G1 X0 Y0\n',bambu_model:'x2d',connection_mode:'signed_mqtt'}});
+  assert.equal(result.isError,true); assert.match(result.content[0].text,/3MF projects only/);
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.ok(!events.some(e=>e.kind==='verified-upload' || e.value?.signed || e.kind==='ftp' || e.kind==='helper'));
+});
+
+test('signed internal refuses ambiguous physical nozzle map before upload', async t => {
+  const s=await server(t,{signedInternal:true,missingNozzleMapping:true});
+  const result=await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_mqtt',ams_slots:[0]}});
+  assert.equal(result.isError,true); assert.equal(result.structuredContent.printOutcome,'not-sent');
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.ok(!events.some(e=>e.kind==='verified-upload' || e.value?.signed || e.kind==='helper'));
+});
+
+test('selected signed internal route with signing disabled refuses without fallback', async t => {
+  const s=await server(t,{signedInternal:true,env:{BAMBU_SIGNED_CONTROLS:'false',BAMBU_DEFAULT_CONNECTION_MODE:'signed_mqtt'}});
+  const result=await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',ams_slots:[0]}});
+  assert.equal(result.isError,true);assert.equal(result.structuredContent.printOutcome,'not-sent');
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.ok(!events.some(e=>e.kind==='verified-upload' || e.value?.signed || e.kind==='helper' || e.kind==='ftp'));
+});
+
+
+test('signed internal upload binds transfer to the inspected snapshot hash', async t => {
+  const s=await server(t, {signedInternal:true,env:{SIGNED_TEST_MUTATE:'1'}});
+  const result=await s.client.callTool({name:'upload_file',arguments:{filename:'safe.3mf',file_path:s.file,bambu_model:'x2d',connection_mode:'signed_mqtt'}});
+  assert.equal(result.isError,true); assert.match(result.content[0].text,/snapshot changed/);
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.ok(!events.some(e=>e.value?.signed || e.kind==='ftp' || e.kind==='helper'));
+});
+
+test('selected signed internal readiness exposes only local configuration shape', async t => {
+  const s=await server(t,{signedInternal:true,env:{BAMBU_DEFAULT_CONNECTION_MODE:'signed_mqtt',BAMBU_PRINTER_TLS_CA_FILE:''}});
+  const result=await s.client.callTool({name:'get_agent_readiness',arguments:{}});
+  assert.notEqual(result.isError,true); assert.equal(result.structuredContent.signed_print.selected,'selected');
+  assert.equal(result.structuredContent.signed_print.printer_tls_ca,'missing');
+  assert.ok(result.structuredContent.blockers.some(entry=>entry.code==='printer_tls_ca'));
+  const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.deepEqual(events,[]);
+});
+
+
+for (const [scenario, expected] of [['login', {stage:'login',reason:'protocol',uploadMayExist:false}], ['upload', {stage:'upload',reason:'closed',uploadMayExist:true}]]) {
+  test(`signed internal ${scenario} failure reports safe transfer diagnostics without retry advice`, async t => {
+    const s=await server(t,{signedInternal:true,env:{SIGNED_TEST_TRANSFER_ERROR:scenario}});
+    const result=await s.client.callTool({name:'upload_file',arguments:{filename:'safe.3mf',file_path:s.file,bambu_model:'x2d',connection_mode:'signed_mqtt'}});
+    assert.equal(result.isError,true); assert.equal(result.structuredContent.retryable,false);
+    assert.deepEqual(result.structuredContent.transfer_diagnostics,expected);
+    assert.match(result.structuredContent.suggestion,/Do not automatically retry/);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE_SECRET_DO_NOT_RETURN/);
+    const events=(await fs.readFile(path.join(s.dir,'events.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.equal(events.filter(e=>e.kind==='verified-upload').length,1);
+    assert.ok(!events.some(e=>e.value?.signed || e.kind==='ftp' || e.kind==='helper'));
+  });
+}
+
+
+test("signed cloud tool keeps selected nozzle mapping and final safety gate", async t => {
+  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_CLOUD_PRINT_ENABLED:'true',BAMBU_SIGNED_WRITE_TRANSPORT:'local',BAMBU_SIGNED_CLOUD_BROKER:'mqtts://us.mqtt.bambulab.com',BAMBU_SIGNED_CLOUD_USERNAME:'u_123',BAMBU_SIGNED_CLOUD_TOKEN:'dummy'}});
+  const result=await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_cloud',ams_slots:[0]}});
+  assert.notEqual(result.isError,true,JSON.stringify(result));
+  const events=await s.events(); const prep=events.find(e=>e.kind==='cloud-prepared');
+  assert.equal(prep.plate,1); assert.deepEqual(prep.task.nozzleMapping,[1]); assert.deepEqual(prep.task.amsMapping,[0]);
+  const i=events.findIndex(e=>e.kind==='cloud-prepared'), d=events.findIndex(e=>e.kind==='cloud-dispatch');
+  assert.ok(d>i && events.slice(i+1,d).some(e=>e.kind==='status'));
+  assert.ok(!events.some(e=>e.kind==='helper'||e.kind==='verified-upload'||e.value?.signed?.command==='project_file'));
+});
+
+test("signed cloud tool blocks dispatch when final safety fails", async t => {
+  const s=await server(t,{signedInternal:true,safetyConnectionFailAt:3,env:{SIGNED_CLOUD_TEST:'1',BAMBU_CLOUD_PRINT_ENABLED:'true',BAMBU_SIGNED_WRITE_TRANSPORT:'local',BAMBU_SIGNED_CLOUD_BROKER:'mqtts://us.mqtt.bambulab.com',BAMBU_SIGNED_CLOUD_USERNAME:'u_123',BAMBU_SIGNED_CLOUD_TOKEN:'dummy'}});
+  const result=await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_cloud',ams_slots:[0]}});
+  assert.equal(result.isError,true); assert.equal(result.structuredContent.printOutcome,'not-sent');
+  const events=await s.events(); assert.ok(events.some(e=>e.kind==='cloud-prepared')); assert.ok(!events.some(e=>e.kind==='cloud-dispatch'));
+});
+
+test('signing setup tool uses configured APK and normalizes account region',async t=>{
+  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_SIGNING_BOOTSTRAP_ENABLED:'true',BAMBU_SIGNING_SOURCE_APK:'/trusted/source.apk',BAMBU_SIGNING_BOOTSTRAP_FILE:'',BAMBU_SIGNING_WRAPPING_CERTIFICATE_FILE:''}});
+  const result=await s.client.callTool({name:'account_setup_signing',arguments:{region:'china'}});
+  assert.notEqual(result.isError,true,JSON.stringify(result)); assert.doesNotMatch(JSON.stringify(result),/trusted\/source/);
+  const event=(await s.events()).find(e=>e.kind==='signing-setup'); assert.equal(event.region,'cn'); assert.equal(event.apk,'/trusted/source.apk');
+  const denied=await s.client.callTool({name:'account_setup_signing',arguments:{region:'china',apk:'/other.apk'}}); assert.equal(denied.isError,true);
+});
+
+test('explicit remote tools return an image and publish verified download to a workspace',async t=>{
+  const root=await trackedMkdtemp(path.join(await fs.realpath(os.tmpdir()),'remote-workspace-test-')); t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_TUTK_HELPER_URL:'',BAMBU_TUTK_HELPER_TOKEN_FILE:'',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid())}});
+  const frame=await s.client.callTool({name:'remote_camera_snapshot',arguments:{}}); assert.equal(frame.content[0].type,'image'); assert.equal(frame.content[0].mimeType,'image/jpeg');
+  const list=await s.client.callTool({name:'remote_list_files',arguments:{kind:'video'}}); assert.match(JSON.stringify(list),/clip.mp4/);
+  const w=await s.client.callTool({name:'workspace_create',arguments:{}}); const workspace_id=w.structuredContent.workspace_id;
+  const result=await s.client.callTool({name:'remote_download_file',arguments:{workspace_id,path:'/clip.mp4',filename:'clip.mp4'}});
+  assert.notEqual(result.isError,true,JSON.stringify(result)); const parsed=JSON.parse(result.content[0].text);
+  assert.equal(parsed.filename,'clip.mp4'); assert.equal(parsed.size_bytes,5); assert.deepEqual(await fs.readFile(parsed.file_path),Buffer.from('video'));
+  assert.doesNotMatch(JSON.stringify(result),/base64|\/configured\/token/);
+  const unsafe=await s.client.callTool({name:'remote_download_file',arguments:{workspace_id,path:'/../secret',filename:'clip.mp4'}});assert.equal(unsafe.isError,true);
+});
+
+for (const route of ['cloud', 'remote']) for (const scenario of ['disabled', 'enabled', 'expired']) {
+  test(`${route} MCP proof ${scenario} renewal respects opt-in and blocks work on failure`, async t => {
+    const env = { SIGNED_CLOUD_TEST:'1', BAMBU_CLOUD_PRINT_ENABLED:'true', BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_SIGNED_CLOUD_BROKER:'mqtts://us.mqtt.bambulab.com', BAMBU_SIGNED_CLOUD_USERNAME:'u_123', BAMBU_SIGNED_CLOUD_TOKEN:'dummy', BAMBU_TUTK_ENABLED:'true', BAMBU_HANDY_OS_VERSION:'14', BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock', BAMBU_TUTK_HELPER_URL:'http://localhost:9000', BAMBU_TUTK_HELPER_TOKEN_FILE:'/configured/token', BAMBU_SIGNING_AUTO_RENEW:scenario === 'disabled' ? 'false' : 'true', BAMBU_SIGNING_REGION:'global', SIGNED_TEST_RENEW_FAIL:scenario === 'expired' ? '1' : '' };
+    const s = await server(t,{signedInternal:true,env});
+    const result = route === 'cloud' ? await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_cloud',ams_slots:[0]}}) : await s.client.callTool({name:'remote_camera_snapshot',arguments:{}});
+    const events = await s.events(), proofs = events.filter(e => e.kind === 'http-proof');
+    assert.ok(proofs.length >= 1); assert.ok(proofs.every(e => e.renew === (scenario !== 'disabled')));
+    if (scenario === 'expired') {
+      assert.equal(result.isError,true); assert.ok(!events.some(e => e.kind === 'cloud-prepared' || e.kind === 'cloud-dispatch' || e.kind === 'remote'));
+    } else {
+      assert.notEqual(result.isError,true,JSON.stringify(result));
+      assert.ok(events.some(e => e.kind === (route === 'cloud' ? 'cloud-dispatch' : 'remote')));
+    }
+  });
+}
+
+for (const route of ['cloud', 'remote']) for (const scenario of ['bound', 'mismatch', 'changed_early', 'changed']) {
+  test(`${route} MCP uses configured bound credentials with ${scenario} account state`, async t => {
+    const env = { SIGNED_CLOUD_TEST:'1', BAMBU_CLOUD_PRINT_ENABLED:'true', BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_SIGNED_CLOUD_BROKER:'mqtts://us.mqtt.bambulab.com', BAMBU_SIGNED_CLOUD_USERNAME:'u_123', BAMBU_SIGNED_CLOUD_TOKEN:'dummy', BAMBU_TUTK_ENABLED:'true', BAMBU_HANDY_OS_VERSION:'14', BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock', BAMBU_TUTK_HELPER_URL:'http://localhost:9000', BAMBU_TUTK_HELPER_TOKEN_FILE:'/configured/token', SIGNED_TEST_ACCOUNT_SCENARIO:scenario };
+    const s = await server(t,{signedInternal:true,env});
+    const status = await s.client.callTool({name:'account_status',arguments:{}});
+    assert.match(JSON.stringify(status), /not_configured/);
+    const result = route === 'cloud' ? await s.client.callTool({name:'print_3mf',arguments:{three_mf_path:s.file,bambu_model:'x2d',connection_mode:'signed_cloud',ams_slots:[0]}}) : await s.client.callTool({name:'remote_camera_snapshot',arguments:{}});
+    const events = await s.events(), binding = events.filter(e => e.kind === 'account-binding');
+    assert.equal(binding.length,1); assert.equal(binding[0].explicit,true); assert.equal(binding[0].signal,true);
+    if (scenario === 'bound') {
+      assert.notEqual(result.isError,true,JSON.stringify(result)); assert.ok(events.some(e => e.kind === (route === 'cloud' ? 'cloud-dispatch' : 'remote')));
+    } else {
+      assert.equal(result.isError,true); assert.ok(!events.some(e => e.kind === 'cloud-dispatch' || e.kind === 'remote'));
+      if (scenario === 'mismatch' || scenario === 'changed_early') assert.ok(!events.some(e => e.kind === 'cloud-prepared' || e.kind === 'http-proof'));
+    }
+  });
+}
+
+test('signing setup automatic choice needs no paths and preserves explicit source choices',async t=>{
+  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_SIGNING_BOOTSTRAP_ENABLED:'true',BAMBU_SIGNING_SOURCE_APK:'',BAMBU_SIGNING_BOOTSTRAP_FILE:'',BAMBU_SIGNING_WRAPPING_CERTIFICATE_FILE:''}});
+  for(const args of [{region:'global'},{region:'china',method:'automatic'}]) {
+    const result=await s.client.callTool({name:'account_setup_signing',arguments:args});
+    assert.notEqual(result.isError,true,JSON.stringify(result)); assert.doesNotMatch(JSON.stringify(result),/source|apk|private/);
+  }
+  const events=(await s.events()).filter(e=>e.kind==='signing-setup');
+  assert.deepEqual(events.map(e=>[e.method,e.region,e.hasSignal]),[['automatic','global',true],['automatic','cn',true]]);
+  const invalid=await s.client.callTool({name:'account_setup_signing',arguments:{region:'global',method:'files'}}); assert.equal(invalid.isError,true);
+});
+test('signing setup keeps configured manual files and supplied APK compatibility',async t=>{
+  const files=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_SIGNING_BOOTSTRAP_ENABLED:'true',BAMBU_SIGNING_SOURCE_APK:'',BAMBU_SIGNING_BOOTSTRAP_FILE:'/private/source',BAMBU_SIGNING_WRAPPING_CERTIFICATE_FILE:'/private/wrap'}});
+  const result=await files.client.callTool({name:'account_setup_signing',arguments:{region:'global'}}); assert.notEqual(result.isError,true,JSON.stringify(result));
+  const event=(await files.events()).find(e=>e.kind==='signing-setup'); assert.equal(event.method,'files'); assert.equal(event.hasSignal,true);
+});
+
+test('remote archive and mutations use normal MCP boundary and safe explicit prechecks',async t=>{
+ const root=await trackedMkdtemp(path.join(await fs.realpath(os.tmpdir()),'remote-actions-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid())}});
+ const w=await s.client.callTool({name:'workspace_create',arguments:{}}),workspace_id=w.structuredContent.workspace_id;
+ const existing=await s.client.callTool({name:'remote_download_file',arguments:{workspace_id,path:'/clip.mp4',filename:'clip.mp4'}});const artifact=JSON.parse(existing.content[0].text);
+ const denied=await s.client.callTool({name:'remote_upload_file',arguments:{workspace_id,artifact_id:artifact.artifact_id,storage:'udisk',allow_history_rotation:true}});assert.equal(denied.isError,true);
+ const upload=await s.client.callTool({name:'remote_upload_file',arguments:{workspace_id,artifact_id:artifact.artifact_id,storage:'emmc',allow_history_rotation:true}});assert.equal(JSON.parse(upload.content[0].text).receipt.status,'verified');
+ const refused=await s.client.callTool({name:'remote_delete_file',arguments:{path:'/clip.mp4',kind:'video',confirm:true,expected_size:6}});assert.equal(JSON.parse(refused.content[0].text).receipt.status,'not_sent');
+ const removed=await s.client.callTool({name:'remote_delete_file',arguments:{path:'/clip.mp4',kind:'video',confirm:true,expected_size:5}});assert.equal(JSON.parse(removed.content[0].text).receipt.status,'acknowledged');
+ const page=await s.client.callTool({name:'remote_archive_members',arguments:{path:'/clip.mp4',limit:1}});assert.deepEqual(JSON.parse(page.content[0].text).members,['Metadata/a.xml']);
+ const extract=await s.client.callTool({name:'remote_archive_extract',arguments:{path:'/clip.mp4',member:'Metadata/a.xml',workspace_id,filename:'a.xml'}});const saved=JSON.parse(extract.content[0].text);assert.equal(saved.filename,'a.xml');assert.equal((await fs.readFile(saved.file_path)).toString(),'preview');
+ await fs.chmod(artifact.file_path,0o600);await fs.writeFile(artifact.file_path,'other');
+ const tampered=await s.client.callTool({name:'remote_upload_file',arguments:{workspace_id,artifact_id:artifact.artifact_id,storage:'emmc',allow_history_rotation:true}});assert.equal(tampered.isError,true);
+ const events=await s.events();assert.equal(events.filter(e=>e.kind==='remote'&&e.operation.operation==='delete').length,2);assert.equal(events.filter(e=>e.kind==='remote'&&e.operation.operation==='upload').length,1);
+});
+
+test('remote tools reach the chosen printer, or the default one',async t=>{
+ const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_PRINTERS:JSON.stringify([{name:'Spare',serial:'20PSPARE',host:'127.0.0.2',model:'x2d'}])}});
+ const listed=(await s.client.listTools()).tools.find(tool=>tool.name==='remote_camera_snapshot');assert.ok(listed.inputSchema.properties.printer);
+ const chosen=await s.client.callTool({name:'remote_camera_snapshot',arguments:{printer:'Spare'}});assert.equal(chosen.content[0].type,'image',JSON.stringify(chosen));
+ const fallback=await s.client.callTool({name:'remote_camera_snapshot',arguments:{}});assert.equal(fallback.content[0].type,'image',JSON.stringify(fallback));
+ const unknown=await s.client.callTool({name:'remote_camera_snapshot',arguments:{printer:'Nope'}});assert.equal(unknown.isError,true);
+ const serials=(await s.events()).filter(e=>e.kind==='account-binding').map(e=>e.serial);assert.deepEqual(serials,['20PSPARE','20PTEST']);
+});
+
+test('remote upload returns typed unknown receipt without retry',async t=>{
+ const root=await trackedMkdtemp(path.join(await fs.realpath(os.tmpdir()),'remote-unknown-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',SIGNED_TEST_REMOTE_UNKNOWN:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid())}});
+ const w=await s.client.callTool({name:'workspace_create',arguments:{}}),workspace_id=w.structuredContent.workspace_id;const f=await s.client.callTool({name:'remote_download_file',arguments:{workspace_id,path:'/clip.mp4',filename:'clip.mp4'}}),artifact=JSON.parse(f.content[0].text);
+ const result=await s.client.callTool({name:'remote_upload_file',arguments:{workspace_id,artifact_id:artifact.artifact_id,storage:'emmc',allow_history_rotation:true}});const receipt=JSON.parse(result.content[0].text).receipt;assert.equal(receipt.status,'unknown');assert.equal(receipt.retryable,false);assert.equal((await s.events()).filter(e=>e.kind==='remote'&&e.operation.operation==='upload').length,1);
 });

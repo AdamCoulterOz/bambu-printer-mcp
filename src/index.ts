@@ -1,10 +1,24 @@
 #!/usr/bin/env node
+import { compactPrinterStatus } from './printers/compact-status.js';
+import { amsFeedExtruders, externalTrayExtruder, physicalExtruder, type PhysicalExtruder } from './printers/nozzle-layout.js';
+import { matchFilamentLibrary, unifyFilamentInventory, type CloudFilamentInventory } from './filament-library.js';
+import { workspaceArtifactTools, handleWorkspaceArtifactTool, WorkspaceArtifactError } from "./workspace-artifacts.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {physicalProblems} from "./counterpart/visual-evidence.js";
 import {flightKey} from "./counterpart/flight-record.js";
 import {FLIGHT_RECORD_PROPERTIES,FLIGHT_RECORD_DESCRIPTION,FLIGHT_RECORD_OUTPUT_SCHEMA,flightReadOptions,flightRecordResult,FLIGHT_ASSESS_PROPERTIES,FLIGHT_ASSESS_REQUIRED,FLIGHT_ASSESS_DESCRIPTION,PRINT_EVIDENCE_GUIDANCE,visualSubmission} from "./counterpart/flight-tools.js";
 import {CAMERA_STREAM_TOOLS} from "./printers/camera-tools.js";
+import { AccountPrinterSync, accountPrintersEnabled } from "./printers/account-printers.js";
+import { applyPrinterSelection, describePrinters, loadPrinterRegistry, PrinterSelectionError, withPrinterChoice, type ConfiguredPrinter } from "./printers/registry.js";
 import { withAnnotations } from "./tool-annotations.js";
-import { withRemote } from "./counterpart/remote.js";
+import type { ServerExtension, ServerOptions } from "./extensions.js";
+type ExtensionTool = ReturnType<ServerExtension["tools"]>[number];
+export type { ServerExtension, ServerOptions } from "./extensions.js";
+import { resolveSignedControlConfiguration, signedControlConfiguration, SignedTransport, sendSignedControl, sendTypedLight, signedControlsRequested, accountManager } from "./signing-transport.js";
+import type { CommandInput } from "./signing/index.js";
+import { AGENT_WORKFLOW_INSTRUCTIONS, AGENT_WORKFLOW_RESOURCE, AGENT_WORKFLOW_URI, AGENT_WORKFLOW_TEXT, AGENT_READINESS_TOOL, getAgentReadiness, AGENT_GUIDE_RESOURCES, getAgentGuideResource, AGENT_GUIDE_TOOL, getAgentGuide } from "./agent-workflow.js";
+import { REMOTE_META_KEY, withRemote } from "./counterpart/remote.js";
 import { refusalReport, slicedFileFacts, slicerReport } from "./counterpart/sliced-file.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
 
@@ -18,8 +32,11 @@ function withSlicerReport<T extends { slicer_result?: unknown }>(sliced: T): T &
 }
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { lazyJsonSchemaValidator } from "./lazy-json-schema-validator.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { httpBearerToken } from "./http-sessions.js";
+import { HttpRequests } from "./http-requests.js";
+import { requestOwner, withRequestOwner } from "./request-context.js";
 import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
@@ -35,7 +52,7 @@ import { PRINT_ROUTES, connectionForRoute, ownLocalOf, routeOf, routeOptions, wr
 import fs from "fs";
 import os from "node:os";
 import path from "path";
-import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import {
   STLManipulator,
@@ -47,6 +64,8 @@ import {
 } from "./stl/stl-manipulator.js";
 import { BambuNetworkBridge, bridgeSnapshotRoot, describeBambuNetworkPrintError, type BambuNetworkBridgeOptions, type BridgeJobUpdate } from "./bambu-network-bridge.js";
 import {
+  NativeOperationError,
+  type NativeDiagnostics,
   assertBambuNativeAvailable,
   bambuNativeControlsAvailable,
   bambuNativeUnavailableReason,
@@ -68,16 +87,17 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, cloudAmsMapping2Entry, cloudAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import type { ThreeMFAmsRequirements } from "./types.js";
-import { BambuImplementation, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
+import { BambuImplementation, PrinterMqttConnectionError, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
+import { MediaTransferError, verifiedUploadInternal, type VerifiedInternalUpload } from "./printers/media-transfer.js";
 import { resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
-import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
-import { isDualNozzleModel } from "./safety/limits.js";
+import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, reportedNozzles, validatePrinterState } from "./safety/printer-state.js";
+import { isDualNozzleModel,normalizeModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot } from "./slicer/profile-flatten.js";
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
@@ -92,6 +112,8 @@ import { SELF_CHECK_OUTPUT_SCHEMA, selfCheck } from "./counterpart/self-check.js
 import { parseProcessOverrides } from "./slicer/process-overrides.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
 import { PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
+import { executeReferenceReprint, ReferenceDispatchUnknown } from "./account/reference-dispatch.js";
+import {markReferenceUnknown,discardUnsentReferenceHold,bindReferenceTask,inspectReferenceHold,observeReferenceHold,clearReferenceHold} from "./safety/reference-hold.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { machinePauseGcode, parsePauseLayers, pausedLayers, readPlateGcode } from "./slicer/layer-pauses.js";
 
@@ -103,6 +125,32 @@ const DEFAULT_BAMBU_SERIAL = process.env.BAMBU_PRINTER_SERIAL || process.env.BAM
 const DEFAULT_BAMBU_TOKEN =
   process.env.BAMBU_PRINTER_ACCESS_TOKEN || process.env.BAMBU_TOKEN || "";
 const DEFAULT_BAMBU_DEV_ID = process.env.BAMBU_DEV_ID || DEFAULT_BAMBU_SERIAL;
+/** Configuration shape only: never load keys, sessions, files, or network state. */
+function signedReadinessContext(): { signedControlsSelected: boolean; signedConfigurationValid?: boolean } {
+  const selected = signedControlsRequested(process.env);
+  if (!selected) return { signedControlsSelected: false };
+  try {
+    const env = process.env;
+    let candidate: NodeJS.ProcessEnv = env;
+    let accountUnchecked = false;
+    if (env.BAMBU_SIGNED_WRITE_TRANSPORT?.trim() === "cloud") {
+      const count = [env.BAMBU_SIGNED_CLOUD_BROKER?.trim(), env.BAMBU_SIGNED_CLOUD_USERNAME?.trim(), env.BAMBU_SIGNED_CLOUD_TOKEN].filter(Boolean).length;
+      if (count > 0 && count < 3) throw new Error("Incomplete cloud configuration.");
+      if (count === 0 && env.BAMBU_SIGNED_CLOUD_AUTH?.trim() === "account") {
+        accountUnchecked = true;
+        candidate = { ...env, BAMBU_SIGNED_CLOUD_BROKER: "mqtts://placeholder.invalid", BAMBU_SIGNED_CLOUD_USERNAME: "placeholder", BAMBU_SIGNED_CLOUD_TOKEN: "placeholder" };
+      }
+    }
+    const configuredHost = process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST || "";
+    const config = signedControlConfiguration(candidate, configuredHost, DEFAULT_BAMBU_TOKEN);
+    if (!config) throw new Error("Missing signed configuration.");
+    // Constructor validates endpoint syntax without opening a connection or loading credentials.
+    new SignedTransport({ serial: "READINESS", url: config.url, username: config.username, password: config.password, sessionFactory: async () => { throw new Error("Readiness never opens a session."); } });
+    return { signedControlsSelected: true, signedConfigurationValid: accountUnchecked ? undefined : true };
+  } catch {
+    return { signedControlsSelected: true, signedConfigurationValid: false };
+  }
+}
 // os.tmpdir(), not process.cwd() — a packaged Claude Desktop extension is
 // spawned with a cwd we don't control (and may not be writable), so a
 // cwd-relative default here can throw at module load via the mkdirSync
@@ -136,7 +184,7 @@ let DEFAULT_BAMBU_CONNECTION_TYPE =
   process.env.BAMBU_DEFAULT_CONNECTION_TYPE?.trim().toLowerCase() || "";
 /** The connection configured at start, before counterpart_print_route changes it: its own local route is kept. */
 const CONFIGURED_CONNECTION = { mode: DEFAULT_BAMBU_CONNECTION_MODE, type: DEFAULT_BAMBU_CONNECTION_TYPE };
-const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_native", "bambu_network", "bambu_connect"];
+const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_native", "bambu_network", "bambu_connect", "signed_mqtt", "signed_cloud"];
 
 /**
  * The one route decision for a printer: print_3mf and every print control
@@ -161,7 +209,7 @@ const SERVER_INFO = {
 };
 /** Tools that declare an outputSchema: they always return structuredContent, and errors carry none. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
-  "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
+  "get_agent_readiness", "get_agent_guide", "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
   "counterpart_printer_info", "counterpart_self_check", "counterpart_print_progress", "counterpart_make_3mf",
   "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments",
   "fusion_mcp_status", "fusion_mcp_new_design", "fusion_mcp_export",
@@ -232,6 +280,59 @@ function assertUniformCliNozzles(args: Record<string, any>): void {
 
 const VALID_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "x2d"] as const;
 
+/**
+ * Every printer this server can address by name (src/printers/registry.ts). A
+ * broken extra-printer list never stops the default printer: it is reported on
+ * stderr, and selecting a printer by name then fails with the same reason.
+ */
+let PRINTER_REGISTRY_ERROR: string | undefined;
+const PRINTER_REGISTRY: ConfiguredPrinter[] = (() => {
+  const defaults = { name: process.env.BAMBU_PRINTER_NAME, host: DEFAULT_HOST, serial: DEFAULT_BAMBU_SERIAL, token: DEFAULT_BAMBU_TOKEN, model: DEFAULT_BAMBU_MODEL };
+  try {
+    return loadPrinterRegistry(process.env, defaults, VALID_BAMBU_MODELS);
+  } catch (error) {
+    PRINTER_REGISTRY_ERROR = `Configured printer list unavailable: ${error instanceof Error ? error.message : String(error)}`;
+    console.error(PRINTER_REGISTRY_ERROR);
+    return loadPrinterRegistry({}, defaults, VALID_BAMBU_MODELS);
+  }
+})();
+
+/**
+ * Every printer on the signed-in Bambu account joins the registry (account-printers.ts),
+ * so a printer added to the account needs no setting here. BAMBU_ACCOUNT_PRINTERS=false
+ * turns this off. Refreshed in the background and before printer tool calls.
+ */
+const ACCOUNT_PRINTERS = accountPrintersEnabled(process.env)
+  ? new AccountPrinterSync(PRINTER_REGISTRY, accountManager, VALID_BAMBU_MODELS, { defaultName: process.env.BAMBU_PRINTER_NAME })
+  : undefined;
+async function syncAccountPrinters(force = false): Promise<void> {
+  if (!ACCOUNT_PRINTERS) return;
+  try {
+    // An expired access token that can be renewed is renewed by the printer list read itself.
+    const status = await accountManager.status();
+    if (status.state !== "ready" && !(status.state === "expired" && status.refreshState === "available")) return;
+  } catch { return; }
+  await ACCOUNT_PRINTERS.refresh(force);
+}
+/**
+ * A printer call never waits for the account, so stop, pause and heater-off stay
+ * immediate. Only a call naming a printer the server doesn't know yet waits for a
+ * fresh account list, since there is no route to use without it.
+ */
+async function syncAccountPrintersForCall(name: string, wanted: unknown): Promise<void> {
+  if (!ACCOUNT_PRINTERS) return;
+  const key = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
+  if (key && !PRINTER_REGISTRY.some(p => p.name.toLowerCase() === key || p.serial.toLowerCase() === key)) return syncAccountPrinters(true);
+  // With no printer set up by environment there is no route until the first list arrives.
+  const onlyAccount = !PRINTER_REGISTRY.some(p => p.source !== "account");
+  if (name === "list_configured_printers" || name === "get_agent_readiness" || (onlyAccount && !ACCOUNT_PRINTERS.synced)) return syncAccountPrinters();
+  void syncAccountPrinters();
+}
+if (ACCOUNT_PRINTERS) {
+  void syncAccountPrinters();
+  setInterval(() => void syncAccountPrinters(), 10 * 60_000).unref();
+}
+
 /** The Send dialog options a caller set explicitly; the rest resolve as Bambu Studio does (studio-print-options.ts). */
 function callerPrintOptions(args: Record<string, any> | undefined): CallerPrintOptions {
   const flag = (value: unknown) => value === undefined ? undefined : Boolean(value);
@@ -295,7 +396,7 @@ function resolveNozzleVolumeType(value: unknown): "Standard" | "High Flow" | und
 const VALID_BAMBUSTUDIO_CLI_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"] as const;
 
 // Map model IDs to BambuStudio --load-machine preset names
-const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
+export const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
   p1s: (n) => `Bambu Lab P1S ${n} nozzle`,
   p1p: (n) => `Bambu Lab P1P ${n} nozzle`,
   p2s: (n) => `Bambu Lab P2S ${n} nozzle`,
@@ -331,6 +432,7 @@ type FilamentProfileIndex = {
 };
 
 type PrinterFilamentInventory = {
+  observation?: { source: "mqtt_display"; connected: boolean; freshness: "not_guaranteed"; completeness: "unknown" };
   current_slot: number | null;
   current_source: "ams" | "external" | null;
   summary: {
@@ -338,6 +440,7 @@ type PrinterFilamentInventory = {
     resolved_profile_slots: number;
     unresolved_loaded_slots: number;
     empty_slots: number;
+    unknown_slots?: number;
     current_slot: number | null;
     current_source: "ams" | "external" | null;
     recommended_slot: number | null;
@@ -349,6 +452,15 @@ type PrinterFilamentInventory = {
     slot: number | null;
     state: number;
     loaded: boolean;
+    occupancy?: "reported_loaded" | "reported_empty" | "unknown";
+    source?: "ams" | "external";
+    physical_extruder?: PhysicalExtruder | null;
+    tag_uid?: string | null;
+    tray_uuid?: string | null;
+    nominal_weight_g?: number | null;
+    remaining_weight_g?: number | null;
+    weight_provenance?: { nominal: string | null; remaining: string | null };
+
     tray_info_idx: string | null;
     tray_type: string | null;
     tray_sub_brands: string | null;
@@ -412,7 +524,7 @@ function slicerSetupNow(): SlicerSetup {
 }
 let colourNamesCache: ColourNames | null = null;
 /** Bambu Studio's own colour names for its filaments, read once from the configured slicer's profiles. */
-function colourNames(): ColourNames {
+export function colourNames(): ColourNames {
   if (colourNamesCache) return colourNamesCache;
   const names = loadColourNames(filamentProfileDirectory());
   // A slicer installed later still names its colours: only a table that loaded is kept.
@@ -533,19 +645,30 @@ function parseIntegerOrNull(value: unknown): number | null {
 function normalizePrinterFilamentInventory(
   status: any,
   bambuModel?: string,
-  nozzleDiameter?: string
+  nozzleDiameter?: string,
+  fullInventory = false
 ): PrinterFilamentInventory {
   const rawAms = status?.raw?.ams || status?.ams || {};
   const trayNow = parseIntegerOrNull(rawAms?.tray_now);
   const trays: PrinterFilamentInventory["trays"] = [];
 
-  const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
+  const amsArray = Array.isArray(rawAms?.ams) ? [...rawAms.ams] : [];
+  const raw = status?.raw ?? status;
+  const layoutModel = bambuModel ?? status?.model;
+  const feeds = fullInventory ? amsFeedExtruders(layoutModel, raw) : new Map<number, number>();
+  if (fullInventory) {
+    const external = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+    if (external.length) amsArray.push({ id: null, tray: external, external: true });
+    else if (raw?.vt_tray && typeof raw.vt_tray === "object") amsArray.push({ id: null, tray: [raw.vt_tray], external: true, legacy: true });
+  }
   for (const [amsIndex, amsUnit] of amsArray.entries()) {
     const trayArray = Array.isArray(amsUnit?.tray) ? amsUnit.tray : [];
     for (const [trayIndex, tray] of trayArray.entries()) {
-      const amsId = parseIntegerOrNull(amsUnit?.id) ?? amsIndex;
-      const trayId = parseIntegerOrNull(tray?.id) ?? trayIndex;
-      const slot = amsId !== null && trayId !== null ? amsId * 4 + trayId : null;
+      const external = fullInventory && amsUnit.external === true;
+      const amsId = external ? null : parseIntegerOrNull(amsUnit?.id) ?? amsIndex;
+      const trayId = external ? parseIntegerOrNull(tray?.id) : parseIntegerOrNull(tray?.id) ?? trayIndex;
+      const slot = external ? (trayId === 254 || trayId === 255 ? trayId : null) :
+        amsId !== null && trayId !== null ? (fullInventory && amsId >= 128 ? amsId + trayId : amsId * 4 + trayId) : null;
       const state = parseIntegerOrNull(tray?.state) ?? 0;
       const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
       const profileResolution =
@@ -567,18 +690,44 @@ function normalizePrinterFilamentInventory(
         trayColor ? `#${normalizeRgbColor(trayColor) ?? trayColor.replace(/^#/, "").slice(0, 6)}` : null,
       ].filter(Boolean);
 
+      const nonempty = (value: unknown): string | null => typeof value === "string" && value.trim() ? value.trim() : null;
+      const identifier = (value: unknown): string | null => {
+        const text = nonempty(value);
+        return text && !/^(?:0+|f+)$/i.test(text) ? text : null;
+      };
+      const bounded = (value: unknown, max: number): number | null => {
+        if ((typeof value !== "number" && typeof value !== "string") || value === "" || (typeof value === "string" && !value.trim())) return null;
+        const n = Number(value);
+        return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+      };
+      const reportedMaterial = Boolean(nonempty(trayInfoIdx) || nonempty(trayType) || identifier(tray?.tag_uid) || identifier(tray?.tray_uuid));
+      // A missing material or identifier does not establish an empty physical holder.
+      const occupancy = reportedMaterial ? "reported_loaded" : "unknown";
+      const nominal = bounded(tray?.tray_weight, 100000);
+      const remaining = bounded(tray?.remain_g, 100000);
       trays.push({
+        ...(fullInventory ? {
+          source: external ? "external" as const : "ams" as const,
+          occupancy,
+          // The nozzle this tray feeds on a two-nozzle printer: an external holder's own, or the one its AMS unit is plugged into.
+          physical_extruder: slot === null ? null
+            : external ? externalTrayExtruder(layoutModel, slot)
+            : feeds.has(slot) ? physicalExtruder(layoutModel, feeds.get(slot)!) : null,
+          tag_uid: identifier(tray?.tag_uid), tray_uuid: identifier(tray?.tray_uuid),
+          nominal_weight_g: nominal, remaining_weight_g: remaining,
+          weight_provenance: { nominal: nominal === null ? null : "tray_weight", remaining: remaining === null ? null : "remain_g" },
+        } : {}),
         ams_id: amsId,
         tray_id: trayId,
         slot,
         state,
-        loaded: state !== 0 && Boolean(trayInfoIdx),
+        loaded: fullInventory ? occupancy === "reported_loaded" : state !== 0 && Boolean(trayInfoIdx),
         tray_info_idx: trayInfoIdx,
         tray_type: trayType,
         tray_sub_brands: traySubBrands,
         tray_color: trayColor,
         remain_percent:
-          typeof tray?.remain === "number" && tray.remain >= 0 ? tray.remain : null,
+          fullInventory ? bounded(tray?.remain, 100) : typeof tray?.remain === "number" && tray.remain >= 0 ? tray.remain : null,
         nozzle_temp_min: parseIntegerOrNull(tray?.nozzle_temp_min),
         nozzle_temp_max: parseIntegerOrNull(tray?.nozzle_temp_max),
         resolved_base_profile_name: profileResolution.baseName,
@@ -586,7 +735,7 @@ function normalizePrinterFilamentInventory(
         profile_resolution: profileResolution.resolution,
         match_confidence: matchConfidence,
         display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
-        label: amsId !== null && trayId !== null ? bambuTrayLabel(amsId, trayId) : null,
+        label: external ? "External" : amsId !== null && trayId !== null ? bambuTrayLabel(amsId, trayId) : null,
         spool_name: trayType ? spoolName(traySubBrands || trayType,
           trayInfoIdx && trayColor ? colourNames().spool(trayInfoIdx, trayColor) : undefined) : null,
         profile_candidates: profileResolution.paths,
@@ -601,9 +750,9 @@ function normalizePrinterFilamentInventory(
     null;
   const recommendedReason =
     recommendedTray?.slot === trayNow
-      ? "current AMS slot with resolved slicer profile"
+      ? `current ${recommendedTray.source === "external" ? "external" : "AMS"} slot with resolved slicer profile`
       : recommendedTray
-        ? "first loaded AMS slot with resolved slicer profile"
+        ? `first loaded ${recommendedTray.source === "external" ? "external" : "AMS"} slot with resolved slicer profile`
         : null;
 
   const allProfilePaths = Array.from(
@@ -613,10 +762,11 @@ function normalizePrinterFilamentInventory(
         .filter((candidate): candidate is string => Boolean(candidate))
     )
   );
-  const emptySlots = trays.filter((tray) => !tray.loaded).length;
+  const emptySlots = trays.filter((tray) => fullInventory ? tray.occupancy === "reported_empty" : !tray.loaded).length;
   const resolvedProfileSlots = loadedTrays.filter((tray) => tray.resolved_profile_path).length;
 
   return {
+    ...(fullInventory ? { observation: { source: "mqtt_display" as const, connected: status?.connected === true, freshness: "not_guaranteed" as const, completeness: "unknown" as const } } : {}),
     current_slot: trayNow !== null && trayNow >= 0 && trayNow < 254 ? trayNow : null,
     current_source:
       trayNow === 254 ? "external" : trayNow !== null && trayNow >= 0 && trayNow < 254 ? "ams" : null,
@@ -625,6 +775,7 @@ function normalizePrinterFilamentInventory(
       resolved_profile_slots: resolvedProfileSlots,
       unresolved_loaded_slots: loadedTrays.length - resolvedProfileSlots,
       empty_slots: emptySlots,
+      ...(fullInventory ? { unknown_slots: trays.filter((tray) => tray.occupancy === "unknown").length } : {}),
       current_slot: trayNow !== null && trayNow >= 0 && trayNow < 254 ? trayNow : null,
       current_source:
         trayNow === 254 ? "external" : trayNow !== null && trayNow >= 0 && trayNow < 254 ? "ams" : null,
@@ -910,7 +1061,6 @@ type RuntimeConfig = {
   httpHost: string;
   httpPort: number;
   httpPath: string;
-  statefulSession: boolean;
   enableJsonResponse: boolean;
   allowedOrigins: Set<string>;
   blenderBridgeCommand?: string;
@@ -1080,12 +1230,22 @@ function readRuntimeConfig(): RuntimeConfig {
       ? "streamable-http"
       : "stdio";
 
+  const stateful = process.env.MCP_HTTP_STATEFUL;
+  if (stateful !== undefined) {
+    const value = stateful.trim().toLowerCase();
+    if (!["1", "true", "yes", "on", "0", "false", "no", "off"].includes(value)) {
+      throw new Error("MCP_HTTP_STATEFUL must be a boolean; HTTP is stateless. Remove it or set it to false.");
+    }
+    if (parseBooleanEnv(stateful, false)) {
+      throw new Error("HTTP is now stateless; remove MCP_HTTP_STATEFUL or set it to false.");
+    }
+  }
+
   return {
     transport,
     httpHost: process.env.MCP_HTTP_HOST?.trim() || "127.0.0.1",
     httpPort: parsePort(process.env.MCP_HTTP_PORT, 3000),
     httpPath: normalizePath(process.env.MCP_HTTP_PATH),
-    statefulSession: parseBooleanEnv(process.env.MCP_HTTP_STATEFUL, true),
     enableJsonResponse: parseBooleanEnv(process.env.MCP_HTTP_JSON_RESPONSE, true),
     allowedOrigins: parseCsvEnv(process.env.MCP_HTTP_ALLOWED_ORIGINS),
     blenderBridgeCommand: process.env.BLENDER_MCP_BRIDGE_COMMAND?.trim() || undefined,
@@ -1104,7 +1264,44 @@ type StructuredToolError = {
   /** A stable refusal code (src/refusal.ts) when the printer refused; clients act on it, not on the words. */
   code?: string;
   slicer_result?: Record<string, unknown>;
+  native_diagnostics?: NativeDiagnostics;
+  connection_diagnostics?: PrinterMqttConnectionError["diagnostics"];
+  safety_stage?: "initial_safety" | "confirmation_safety";
+  verified_upload?: VerifiedInternalUpload;
+  transfer_diagnostics?: { stage: MediaTransferError["stage"]; reason: MediaTransferError["reason"]; uploadMayExist: boolean };
 };
+
+class VerifiedUploadDispatchError extends Error {
+  constructor(readonly upload: VerifiedInternalUpload, cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Signed print dispatch failed.");
+    this.name = "VerifiedUploadDispatchError";
+  }
+}
+
+/** Read the independently configured printer TLS trust without exposing paths. */
+function printerTransferTls(): { ca: Buffer } {
+  const file = process.env.BAMBU_PRINTER_TLS_CA_FILE?.trim();
+  if (!file || !path.isAbsolute(file)) throw new Error("Signed internal transfer requires a configured printer TLS CA file.");
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size < 1 || stat.size > 128 * 1024) throw new Error();
+      const ca = fs.readFileSync(fd);
+      if (!ca.length || ca.length > 128 * 1024) throw new Error();
+      return { ca };
+    } finally { fs.closeSync(fd); }
+  } catch { throw new Error("Signed internal transfer printer TLS trust is unavailable or invalid."); }
+}
+
+/** Add request-specific context without mutating a connection error shared by concurrent waiters. */
+async function withPreflightSafetyStage<T>(stage: "initial_safety" | "confirmation_safety", read: () => Promise<T>): Promise<T> {
+  try { return await read(); }
+  catch (error) {
+    if (error instanceof PrinterMqttConnectionError) throw error.withSafetyStage(stage);
+    throw error;
+  }
+}
 
 type UploadGcodeSource = {
   filePath: string;
@@ -1407,7 +1604,40 @@ if (!fs.existsSync(TEMP_DIR)) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
 }
 
-class BambuPrinterMCPServer {
+/** A start or stop for one AMS unit's drying, as `sendAmsDrying` takes it. */
+export type AmsDryingRequest = { ams_id: number; action: "stop" } | { ams_id: number; action: "start"; temp_c: number; hours: number };
+
+/** The printer's ams_filament_drying command for a request, refused outside the AMS limits. */
+export function amsDryingCommand(request: AmsDryingRequest): Record<string, unknown> {
+  const ams = request?.ams_id;
+  if (!Number.isInteger(ams) || ams < 0 || (ams > 3 && (ams < 128 || ams > 135))) throw new Error("ams_id must be 0-3, or 128-135 for an AMS HT.");
+  if (request.action === "stop") {
+    return { command: "ams_filament_drying", ams_id: ams, temp: 0, cooling_temp: 0, duration: 0, humidity: 0, mode: 0, rotate_tray: false, filament: "", close_power_conflict: false };
+  }
+  if (request.action !== "start") throw new Error("action must be start or stop.");
+  const top = ams >= 128 ? 85 : 65;
+  if (!Number.isInteger(request.temp_c) || request.temp_c < 45 || request.temp_c > top) throw new Error(`temp_c must be a whole number from 45 to ${top}.`);
+  if (!Number.isInteger(request.hours) || request.hours < 1 || request.hours > 24) throw new Error("hours must be a whole number from 1 to 24.");
+  return { command: "ams_filament_drying", ams_id: ams, temp: request.temp_c, cooling_temp: 45, duration: request.hours, humidity: 0, mode: 1, rotate_tray: false, filament: "", close_power_conflict: false };
+}
+
+/** What `callTool` gives an embedding host: the tool's first text, its structured result and any pictures it returned. */
+export interface EmbeddedToolResult {
+  isError: boolean;
+  text: string;
+  structured: Record<string, any> | undefined;
+  /** Image content items in order (a camera frame, a cover image), as base64 with their MIME type. */
+  images: Array<{ data: string; mimeType: string }>;
+}
+
+export function embeddedToolResult(result: Record<string, unknown>): EmbeddedToolResult {
+  const content = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string; data?: unknown; mimeType?: unknown }> : [];
+  return { isError: result.isError === true, text: content.find(entry => entry.type === "text")?.text ?? "",
+    structured: result.structuredContent && typeof result.structuredContent === "object" ? result.structuredContent as Record<string, any> : undefined,
+    images: content.flatMap(entry => entry.type === "image" && typeof entry.data === "string" && typeof entry.mimeType === "string" ? [{ data: entry.data, mimeType: entry.mimeType }] : []) };
+}
+
+export class BambuPrinterMCPServer {
   private server: Server;
   private bambu: BambuImplementation;
   private bambuNetwork: BambuNetworkBridge;
@@ -1419,27 +1649,28 @@ class BambuPrinterMCPServer {
   private readonly fusionSetup = new FusionAddinSetup(() => addinAddress().port, FUSION_MCP_DEFAULT_ARGS, { ...defaultSetupSystem, tmp: TEMP_DIR });
   private stlManipulator: STLManipulator;
   private readonly runtimeConfig: RuntimeConfig;
-  private httpRuntime?: { transport: StreamableHTTPServerTransport; httpServer: HttpServer };
+  private httpRuntime?: HttpRequests;
+  private readonly extensions: ServerExtension[];
+  private readonly hiddenTools: ReadonlySet<string>;
+  private readonly hiddenPrompts: ReadonlySet<string>;
+  private readonly hiddenResources: ReadonlySet<string>;
+  private readonly instructions: string;
   private shuttingDown = false;
+  private shutdownExitCode = 0;
   private readonly confirmationTimeoutMs = parseConfirmationTimeout(process.env.BAMBU_CONFIRMATION_TIMEOUT_MS);
 
-  constructor() {
+  constructor(options: ServerOptions = {}) {
     this.runtimeConfig = readRuntimeConfig();
-    this.server = new Server(
-      SERVER_INFO,
-      {
-        capabilities: {
-          prompts: {},
-          resources: {},
-          tools: {}
-        },
-        instructions: SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : "")
-      }
-    );
+    this.extensions = options.extensions ?? [];
+    this.hiddenTools = new Set(options.hiddenTools ?? []);
+    this.hiddenPrompts = new Set(options.hiddenPrompts ?? []);
+    this.hiddenResources = new Set(options.hiddenResources ?? []);
+    this.instructions = options.instructions ?? (SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + AGENT_WORKFLOW_INSTRUCTIONS + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : ""));
 
     this.bambu = new BambuImplementation(async message => {
       try {
-        const response = await this.server.elicitInput({
+        const { server, signal, requestId } = requestOwner();
+        const response = await server.elicitInput({
           mode: "form",
           message,
           requestedSchema: {
@@ -1447,7 +1678,7 @@ class BambuPrinterMCPServer {
             properties: { confirmed: { type: "boolean", title: "I checked the printer and confirm this operation", default: false } },
             required: ["confirmed"],
           },
-        }, { timeout: this.confirmationTimeoutMs });
+        }, { timeout: this.confirmationTimeoutMs, signal, relatedRequestId: requestId });
         if (response.action === "accept" && response.content?.confirmed !== true) {
           throw new Error("Hardware confirmation checkbox was not checked. Check it only after inspecting the printer, or cancel. No command was sent.");
         }
@@ -1465,20 +1696,86 @@ class BambuPrinterMCPServer {
     this.bambuNetwork = new BambuNetworkBridge();
     this.stlManipulator = new STLManipulator(TEMP_DIR);
 
-    this.setupHandlers();
-    this.setupErrorHandling();
+    this.server = this.createProtocolServer();
   }
 
-  setupErrorHandling() {
-    this.server.onerror = (error) => {
-      console.error("[MCP Error]", error);
-    };
+  /**
+   * The print queue reaches printers only through this server's own tools, as
+   * any client does, so a queued print passes the same inspection and fresh
+   * printer checks as print_3mf. This client declares no elicitation: a step
+   * that needs a person's confirmation fails instead of being answered here.
+   */
+  private internalClient: Promise<Client> | undefined;
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = 120_000, signal?: AbortSignal): Promise<EmbeddedToolResult> {
+    this.internalClient ??= (async () => {
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await this.createProtocolServer(true).connect(serverSide);
+      const client = new Client({ name: "embedded-host", version: SERVER_INFO.version });
+      await client.connect(clientSide);
+      return client;
+    })();
+    const result = await (await this.internalClient).callTool({ name, arguments: args }, undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs, ...(signal ? { signal } : {}) });
+    return embeddedToolResult(result);
+  }
+  async readTool(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
+    const result = await this.callTool(name, args);
+    if (result.isError) throw new Error(result.text.replace(/^Error: /, "") || `${name} failed.`);
+    return result.structured ?? JSON.parse(result.text);
   }
 
-  setupHandlers() {
-    this.setupResourceHandlers();
-    this.setupPromptHandlers();
-    this.setupToolHandlers();
+  /** The printers this server controls, by name, serial and model. */
+  printers(): Array<{ name: string; serial: string; model: string }> {
+    return PRINTER_REGISTRY.filter(printer => printer.model).map(printer => ({ name: printer.name, serial: printer.serial, model: printer.model }));
+  }
+
+  /**
+   * Starts or stops AMS drying on a configured printer, for a host that embeds
+   * this server and runs drying itself. Only this command is offered, within the
+   * AMS limits the signed route enforces (45-65 °C, or 85 °C for an AMS HT; 1-24
+   * hours); print starts, heating and resume stay behind their checked tools. It
+   * goes over the route other controls use: signed controls when selected, the
+   * native X2D route when installed, otherwise direct MQTT. Resolves once the
+   * printer's broker accepted it.
+   */
+  async sendAmsDrying(serial: string, request: AmsDryingRequest): Promise<void> {
+    const configured = PRINTER_REGISTRY.find(entry => entry.serial === serial);
+    if (!configured) throw new Error(`Printer ${serial} is not configured.`);
+    const command = amsDryingCommand(request);
+    if (signedControlsRequested(process.env)) {
+      const config = await resolveSignedControlConfiguration(process.env, configured.host, configured.token, configured.serial);
+      if (!config) throw new Error("Signed control configuration is unavailable.");
+      await sendSignedControl(config, configured.serial, command as CommandInput);
+      return;
+    }
+    if (configured.serial.toUpperCase().startsWith("20P") && bambuNativeUnavailableReason() === null) {
+      await sendCommandWithBambuNative({ host: configured.host, serial: configured.serial, token: configured.token,
+        messageJson: JSON.stringify({ print: { ...command, sequence_id: String(Date.now()) } }) });
+      return;
+    }
+    await this.bambu.publishPrintCommand(configured.host, configured.serial, configured.token, command);
+  }
+
+  /** Protocol peers share this owner's printer, camera, CAD and bridge resources. */
+  /** internal: the host's own in-process client, which also reaches the tools hidden from clients. */
+  private createProtocolServer(internal = false): Server {
+    const server = new Server(
+      SERVER_INFO,
+      {
+        jsonSchemaValidator: lazyJsonSchemaValidator,
+        capabilities: {
+          prompts: {},
+          resources: {},
+          tools: {}
+        },
+        instructions: this.instructions
+      }
+    );
+
+    server.onerror = error => { console.error("[MCP Error]", error); };
+    this.setupResourceHandlers(server, internal);
+    this.setupPromptHandlers(server, internal);
+    this.setupToolHandlers(server, internal);
+    return server;
   }
 
   /** The running Blender add-on's get_addon_status, read through this server's Blender bridge (undefined when it has none). */
@@ -1511,7 +1808,8 @@ class BambuPrinterMCPServer {
 
     // No model from args or env — ask the user via elicitation
     try {
-      const result = await this.server.elicitInput({
+      const { server, signal, requestId } = requestOwner();
+      const result = await server.elicitInput({
         mode: "form" as const,
         message:
           "Your Bambu Lab printer model is required for safe operation. " +
@@ -1541,7 +1839,7 @@ class BambuPrinterMCPServer {
           },
           required: ["bambu_model"],
         },
-      }, { timeout: this.confirmationTimeoutMs });
+      }, { timeout: this.confirmationTimeoutMs, signal, relatedRequestId: requestId });
 
       if (result.action === "accept" && result.content?.bambu_model) {
         return validateBambuModel(String(result.content.bambu_model));
@@ -1771,7 +2069,7 @@ class BambuPrinterMCPServer {
     host: string,
     bambuSerial: string,
     bambuToken: string,
-    native?: { onUpdate?: BambuNativeUpdateCallback; signal?: AbortSignal }
+    native?: { onUpdate?: BambuNativeUpdateCallback; signal?: AbortSignal; signed?: boolean; cloud?: boolean }
   ): Promise<Record<string, unknown>> {
     if (!args?.three_mf_path) {
       throw new Error("Missing required parameter: three_mf_path");
@@ -1876,14 +2174,14 @@ class BambuPrinterMCPServer {
         }
       }
       const requirements = { ...inspection, amsMapping: mapping, useAMS };
-      const initialStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+      const initialStatus = await withPreflightSafetyStage("initial_safety", () => this.bambu.getSafetyStatus(devIp, devId, password || bambuToken));
       validatePrinterState(initialStatus, requirements);
       const preflight = await this.bambu.confirmPrintPreflight(devId, initialStatus, inspection);
-      const confirmedStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+      const confirmedStatus = await withPreflightSafetyStage("confirmation_safety", () => this.bambu.getSafetyStatus(devIp, devId, password || bambuToken));
       validatePrinterState(confirmedStatus, requirements);
       this.bambu.assertPrintPreflight(confirmedStatus, preflight);
       const amsMapping = stringifyBridgeJson(mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))));
-      const remoteFileName = uniquePrintName(threeMFPath);
+      const remoteFileName = native?.signed || native?.cloud ? `checked-${randomUUID()}.gcode.3mf` : uniquePrintName(threeMFPath);
       const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
       if (cloudFallbackMethod && externalStorageState(confirmedStatus.raw) !== "normal") {
         // Studio sends straight through the cloud when the printer has no storage for the LAN upload.
@@ -1945,6 +2243,89 @@ class BambuPrinterMCPServer {
       };
 
       assertActive();
+      if (native?.cloud) {
+        if (!signedControlsRequested(process.env) || process.env.BAMBU_CLOUD_PRINT_ENABLED !== 'true') throw new Error('signed_cloud requires enabled signed controls and BAMBU_CLOUD_PRINT_ENABLED=true.');
+        const signing = await resolveSignedControlConfiguration(process.env, devIp, password || bambuToken, devId);
+        if (!signing) throw new Error('Signed cloud configuration is unavailable.');
+        const credentials = await accountManager.getConfiguredCloudMqttCredentials(devId, process.env, native.signal);
+        const broker = new URL(credentials.url);
+        const api = broker.hostname === 'cn.mqtt.bambulab.com' ? 'https://api.bambulab.cn' : ['us.mqtt.bambulab.com', 'eu.mqtt.bambulab.com'].includes(broker.hostname) ? 'https://api.bambulab.com' : undefined;
+        if (!api || broker.protocol !== 'mqtts:' || broker.username || broker.password || broker.search || broker.hash || (broker.pathname && broker.pathname !== '/')) throw new Error('Unsupported signed cloud broker.');
+        if (isDualNozzleModel(printModel) && (!inspection.filamentNozzleIndices || inspection.filamentNozzleIndices.length !== inspection.materials.length || inspection.filamentNozzleIndices.length > 64 || inspection.filamentNozzleIndices.some(value => value !== 0 && value !== 1))) throw new Error('Selected plate requires complete verified physical nozzle mappings.');
+        const mapped = mapping?.map(cloudAmsMappingValue) ?? [];
+        const mapped2 = (mapping ?? []).map(value => cloudAmsMapping2Entry(value, isDualNozzleModel(printModel)));
+        const task = {
+          // Bambu Studio knows a single-nozzle printer's one external spool as the main virtual tray, 255.
+          amsDetailMapping: (params.ams_mapping_info ? JSON.parse(String(params.ams_mapping_info)) as Array<Record<string, unknown>> : [])
+            .map(entry => !isDualNozzleModel(printModel) && entry.ams === 254 ? {...entry, ams: 255} : entry),
+          amsMapping: mapped, amsMapping2: mapped2, autoBedLeveling: studio.auto_bed_leveling,
+          bedLeveling: studio.task_bed_leveling, bedType: printBedType, cfg: params.task_ext_change_assist ? '1' : '0', cover: '',
+          deviceId: devId, extrudeCaliFlag: studio.auto_flow_cali, ...(studio.extruder_cali_manual_mode === -1 ? {} : {extrudeCaliManualMode: studio.extruder_cali_manual_mode}),
+          filamentSettingIds: [], flowCali: studio.task_flow_cali, layerInspect: studio.task_layer_inspect,
+          nozzleInfos: [], ...(isDualNozzleModel(printModel) ? {nozzleMapping: inspection.filamentNozzleIndices} : {}),
+          nozzleOffsetCali: studio.auto_offset_cali, oriModelId: params.origin_model_id, oriProfileId: params.origin_profile_id, sequence_id: '20001',
+          timelapse: Boolean(params.task_record_timelapse), title: checkedName, useAms: useAMS, vibrationCali: studio.task_vibration_cali,
+        };
+        const { submitCloudPrint } = await import('./cloud-print.js');
+        const { handyClientHeaders, createHttpProof } = await import('./signing/http-proof.js');
+        const clientHeaders = await handyClientHeaders(signing.sequenceStore, process.env.BAMBU_HANDY_OS_VERSION?.trim() || '');
+        const receipt = await submitCloudPrint({ api, token: credentials.password, username: credentials.username, signingDirectory: signing.operatorPemDirectory, clientHeaders,
+          filePath: snapshot, sha256: inspection.sha256, filename: remoteFileName, plate: plateIndex + 1, task, signal: native.signal, proofFactory: directory => createHttpProof(directory, undefined, signing.autoRenew), assertAuthority: () => credentials.assertGenerationCurrent(),
+          beforeDispatch: async () => {
+            assertActive(); await credentials.assertCurrent();
+            const latest = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+            validatePrinterState(latest, requirements); this.bambu.assertPrintPreflight(latest, preflight); assertActive();
+          },
+          onDispatch: () => { this.bambu.recordFlightDispatch(devIp, devId, remoteFileName, requirements, resumeFile); retainForDispatchedUpload(); markPrintCommandSent(); },
+        });
+        this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
+        return { status: 'success', route: 'signed_cloud', ...receipt, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping };
+      }
+      if (native?.signed) {
+        if (!signedControlsRequested(process.env)) throw new Error("signed_mqtt requires explicitly enabled signed controls.");
+        if (args.try_emmc_print === false) throw new Error("signed_mqtt requires internal storage.");
+        const signing = await resolveSignedControlConfiguration(process.env, devIp, password || bambuToken, devId);
+        if (!signing) throw new Error("Signed control configuration is unavailable.");
+        const tls = printerTransferTls();
+        let nozzleMapping: number[] | undefined;
+        if (isDualNozzleModel(printModel)) {
+          nozzleMapping = inspection.filamentNozzleIndices;
+          if (!nozzleMapping || nozzleMapping.length !== inspection.materials.length || nozzleMapping.length > 64 || nozzleMapping.some(value => value !== 0 && value !== 1)) {
+            throw new Error("Selected plate requires complete verified physical nozzle mappings.");
+          }
+        }
+        if (!inspection.plateInternalPath) throw new Error("Selected plate path is missing.");
+        const upload = await verifiedUploadInternal({ host: devIp, serial: devId, accessCode: password || bambuToken,
+          ...tls, filePath: snapshot, snapshotSha256: inspection.sha256, remoteName: remoteFileName,
+          signal: native.signal, assertActive });
+        const command: CommandInput = {
+          command: "project_file", param: inspection.plateInternalPath, url: upload.url, file: upload.name,
+          md5: "from_sd_card", bed_type: printBedType, timelapse: Boolean(params.task_record_timelapse),
+          bed_leveling: studio.task_bed_leveling, auto_bed_leveling: studio.auto_bed_leveling,
+          flow_cali: studio.task_flow_cali, vibration_cali: studio.task_vibration_cali,
+          layer_inspect: studio.task_layer_inspect, use_ams: useAMS, cfg: "0", extrude_cali_flag: 0,
+          extrude_cali_manual_mode: studio.extruder_cali_manual_mode, nozzle_offset_cali: studio.auto_offset_cali,
+          subtask_name: checkedName, project_id: "0", profile_id: "0", task_id: "0", subtask_id: "0",
+          ams_mapping: mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))) ?? [],
+          ams_mapping2: JSON.parse(nativeAmsMapping2(mapping, isDualNozzleModel(printModel)) || "[]"),
+          ...(nozzleMapping ? { nozzle_mapping: nozzleMapping } : {}),
+        };
+        try {
+          await sendSignedControl(signing, devId, command, native.signal, async () => {
+            assertActive();
+            const latest = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+            validatePrinterState(latest, requirements);
+            this.bambu.assertPrintPreflight(latest, preflight);
+            assertNativeInternalStorage(printModel, latest.raw);
+            assertActive();
+          }, assertActive, () => {
+            this.bambu.recordFlightDispatch(devIp, devId, upload.name, requirements, resumeFile);
+            markPrintCommandSent();
+          });
+          this.bambu.recordCheckedJob(devIp, devId, upload.name, requirements, resumeFile, false);
+        } catch (error) { throw new VerifiedUploadDispatchError(upload, error); }
+        return { status: "success", route: "signed_mqtt", upload, dispatch: "unconfirmed", autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping };
+      }
       if (native) {
         const externalStorage = nativeExternalStorage(args?.try_emmc_print, confirmedStatus.raw, printModel);
         if (externalStorage && externalStorageState(confirmedStatus.raw) !== "normal") {
@@ -1978,6 +2359,7 @@ class BambuPrinterMCPServer {
           }
           if (!externalStorage) assertNativeInternalStorage(printModel, dispatchStatus.raw);
           assertActive();
+        }, onDispatchAuthorized: () => {
           this.bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile);
           markPrintCommandSent();
         } });
@@ -2049,7 +2431,7 @@ class BambuPrinterMCPServer {
         amsMapping: mapping,
         params: redactPrintParams(params),
       };
-    }, bridgeSnapshotRoot()));
+    }, native?.signed || native?.cloud ? undefined : bridgeSnapshotRoot()),true);
   }
 
   private async handoff3mfViaBambuConnect(
@@ -2108,6 +2490,23 @@ class BambuPrinterMCPServer {
     );
   }
 
+  private async uploadFileViaSignedInternal(filePath: string, filename: string, model: string, host: string, serial: string, token: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+    if (!signedControlsRequested(process.env)) throw new Error("signed_mqtt requires explicitly enabled signed controls.");
+    if (!/\.3mf$/i.test(filePath) || !/\.3mf$/i.test(filename)) throw new Error("signed_mqtt internal upload supports inspected 3MF projects only; no file was uploaded.");
+    const signing = await resolveSignedControlConfiguration(process.env, host, token, serial);
+    if (!signing) throw new Error("Signed control configuration is unavailable.");
+    const tls = printerTransferTls();
+    let receipt: VerifiedInternalUpload | undefined;
+    await this.bambu.uploadFile(host, serial, token, filePath, filename, false, model, async (snapshot, _destination, assertActive, inspectedSha256) => {
+      if (!inspectedSha256) throw new Error("Signed internal upload requires an inspected 3MF identity.");
+      assertActive();
+      receipt = await verifiedUploadInternal({ host, serial, accessCode: token, ...tls,
+        filePath: snapshot, snapshotSha256: inspectedSha256,
+        remoteName: `checked-${randomUUID()}.gcode.3mf`, signal, assertActive });
+    });
+    return { status: "success", uploaded: true, printRequested: false, inspected: true, upload: receipt };
+  }
+
   private async uploadFileViaBambuNative(
     args: Record<string, any>, host: string, bambuSerial: string, bambuToken: string,
     onUpdate?: BambuNativeUpdateCallback, signal?: AbortSignal
@@ -2154,10 +2553,11 @@ class BambuPrinterMCPServer {
     bambuSerial: string,
     bambuToken: string,
     bambuModel?: string,
-    nozzleDiameter?: string
+    nozzleDiameter?: string,
+    fullInventory = false
   ): Promise<PrinterFilamentInventory> {
     const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-    let inventory = normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter);
+    let inventory = normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter, fullInventory);
     // The first MQTT push from an idle printer is sparse (model/modules
     // only). AMS data arrives on a second push a short while later. If
     // we have a live connection but no loaded trays, wait for the follow-
@@ -2165,7 +2565,7 @@ class BambuPrinterMCPServer {
     if (inventory.trays.length === 0 && status.connected) {
       await new Promise((r) => setTimeout(r, 1500));
       const retryStatus = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-      inventory = normalizePrinterFilamentInventory(retryStatus, bambuModel, nozzleDiameter);
+      inventory = normalizePrinterFilamentInventory(retryStatus, bambuModel, nozzleDiameter, fullInventory);
     }
     return inventory;
   }
@@ -2406,11 +2806,13 @@ class BambuPrinterMCPServer {
   }
 
   /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
-  setupPromptHandlers() {
-    this.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-      prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })),
+  setupPromptHandlers(server: Server, internal = false) {
+    const shown = (name: string) => internal || !this.hiddenPrompts.has(name);
+    server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+      prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].filter(p => shown(p.name)).map(({ name, title, description }) => ({ name, title, description })),
     }));
-    this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+      if (!shown(request.params.name)) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
       if (request.params.name === FDM_SLICING_PROMPT.name) {
         // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
         const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
@@ -2428,31 +2830,36 @@ class BambuPrinterMCPServer {
     });
   }
 
-  setupResourceHandlers() {
-    this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
+  setupResourceHandlers(server: Server, internal = false) {
+    const hidden: ReadonlySet<string> = internal ? new Set() : this.hiddenResources;
+    server.setRequestHandler(ListResourcesRequestSchema, async () => {
+      // Without a host in the environment, the default printer from the Bambu account is listed.
+      const defaultHost = process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST ? DEFAULT_HOST : PRINTER_REGISTRY.find(p => p.isDefault)?.host || DEFAULT_HOST;
       return {
         resources: [
           {
-            uri: `printer://${DEFAULT_HOST}/status`,
+            uri: `printer://${defaultHost}/status`,
             name: "Bambu Printer Status",
             mimeType: "application/json",
             description: "Current status of the Bambu Lab printer"
           },
           {
-            uri: `printer://${DEFAULT_HOST}/files`,
+            uri: `printer://${defaultHost}/files`,
             name: "Bambu Printer Files",
             mimeType: "application/json",
             description: "List of files on the Bambu Lab printer"
           },
           {
-            uri: `printer://${DEFAULT_HOST}/hms`,
+            uri: `printer://${defaultHost}/hms`,
             name: "Bambu Printer HMS Diagnostics",
             mimeType: "application/json",
             description: "HMS and error-related fields from the latest printer status"
           },
           FDM_CAPABILITY_RESOURCE,
-          FDM_FIT_RESOURCE
-        ],
+          FDM_FIT_RESOURCE,
+          AGENT_WORKFLOW_RESOURCE,
+          ...AGENT_GUIDE_RESOURCES
+        ].filter(resource => !hidden.has(resource.uri)),
         templates: [
           {
             uriTemplate: "printer://{host}/status",
@@ -2473,8 +2880,14 @@ class BambuPrinterMCPServer {
       };
     });
 
-    this.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
       const uri = request.params.uri;
+      if (hidden.has(uri)) throw new McpError(ErrorCode.InvalidRequest, `Unknown resource: ${uri}`);
+      const guide = getAgentGuideResource(uri, hidden);
+      if (guide !== undefined) return { contents: [{ uri, mimeType: "text/plain", text: guide }] };
+      if (uri === AGENT_WORKFLOW_URI) {
+        return { contents: [{ uri, mimeType: AGENT_WORKFLOW_RESOURCE.mimeType, text: AGENT_WORKFLOW_TEXT }] };
+      }
       if (uri === FDM_CAPABILITY_URI) {
         return { contents: [{ uri, mimeType: FDM_CAPABILITY_RESOURCE.mimeType, text: FDM_CAPABILITY_GUIDANCE }] };
       }
@@ -2488,8 +2901,10 @@ class BambuPrinterMCPServer {
       }
 
       const [, host, resource] = match;
-      const bambuSerial = DEFAULT_BAMBU_SERIAL;
-      const bambuToken = DEFAULT_BAMBU_TOKEN;
+      // A host that belongs to a known printer (configured or from the account) reads that printer.
+      const known = PRINTER_REGISTRY.find(p => p.host && p.host === host);
+      const bambuSerial = known?.serial || DEFAULT_BAMBU_SERIAL;
+      const bambuToken = known?.token || DEFAULT_BAMBU_TOKEN || PRINTER_REGISTRY.find(p => p.isDefault)?.token || "";
       let content;
 
       if (resource === "status") {
@@ -2525,16 +2940,38 @@ class BambuPrinterMCPServer {
     });
   }
 
-  setupToolHandlers() {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => {
+  setupToolHandlers(server: Server, internal = false) {
+    const listTools = async () => {
       return {
-        tools: [
+        tools: ([
+          AGENT_READINESS_TOOL,
+          AGENT_GUIDE_TOOL,
+          ...workspaceArtifactTools,
+          { name: "account_status", description: "Report whether a private cached Bambu account session exists; ready does not mean it was validated online.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "account_login", description: "Start a short-lived local browser login; credentials and verification codes are entered only in that browser.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "The Bambu account region." } }, required: ["region"], additionalProperties: false } },
+          { name: "account_setup_signing", description: "Explicitly issue or renew signing credentials. Automatic setup downloads one verified official package; supplied APK and private source files remain supported. Requires BAMBU_SIGNING_BOOTSTRAP_ENABLED=true and a private signing directory. Returns expiry; no secrets are accepted as arguments.", inputSchema: { type: "object", properties: { region: { type: "string", enum: ["global", "china"], description: "Bambu region for issuance." }, method: { type: "string", enum: ["automatic", "apk", "files"], description: "Source method; omission preserves configured sources and otherwise selects automatic." } }, required: ["region"], additionalProperties: false } },
+          { name: "account_cancel_login", description: "Cancel the pending local browser login.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "account_list_printers", description: "List printer names, models and serials bound to the cached Bambu account; contacts Bambu.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "list_configured_printers", description: "List the printers this server is set up to control, by name, model and serial, and which one is the default. Pass a name or serial as the printer argument of a printer tool to use that printer. Never returns access codes and does not contact the printers.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "account_list_filament_inventory", description: "Read the Bambu account cloud filament library, including manually added and unloaded reels. Cloud weights are reported values, not measurements; null means unknown. Requires complete cloud credentials or a cached account session. A no-total response is one bounded catalogue read; neither mode proves an atomic snapshot or independent account count.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "account_filament_manager", description: "Manage the configured Bambu account filament library. The operation config or pending reads account data. create/update/delete modify explicitly identified reels. sync_mappings requires an explicit bind or unbind for every selected slot; sync_ams requires complete explicit RFID items and an explicit createNew to create a reel. resolve_pending accepts accept, link_other or create_new. Use account_list_filament_inventory first for IDs. The selected configured printer supplies devId. Cloud writes can be rejected or uncertain; inspect inventory before retrying. Payload fields are described by each operation and follow the Bambu cloud filament schema.", inputSchema: { type: "object", properties: { operation: { type: "string", description: "Choose the account read or the explicit inventory change to perform.", enum: ["config", "pending", "create", "update", "delete", "sync_mappings", "sync_ams", "resolve_pending"] }, payload: { type: "object", description: "config uses {}. pending accepts optional amsSn. create requires filamentName and accepts filamentId, filamentType, filamentVendor, color, colorType, colors, netWeight, totalNetWeight, note, trayIdName, createType, isSupport, RFID, rolls and status. update adds the numeric id. delete accepts ids as numeric spool IDs. sync_mappings accepts mappings, each with explicit operation bind/unbind, amsId, amsSn, amsType and slotId. Bind adds spoolId and optional rfid. sync_ams accepts items, each requiring RFID, amsId, amsSn, amsType, slotId, color, colorType, colors, filamentId, filamentName, filamentType, filamentVendor, isSupport, netWeight, totalNetWeight, note and trayIdName, with spoolId for an existing reel or explicit createNew:true for a new reel. resolve_pending accepts action accept, create_new or link_other, plus spoolId and targetSpoolId for link_other." } }, required: ["operation"], additionalProperties: false } },
+          { name: "account_cloud_print_history", description: "Read one printer-filtered Bambu history page. Carry next_offset to request another page; printer_reported_total is the upstream filtered total, not an account total. Pages are cached separately for 60 seconds and are not an atomic snapshot. No print is initiated.", inputSchema: { type: "object", properties: {offset:{type:"integer",minimum:0,maximum:10000000,default:0,description:"Zero-based upstream page offset; use the previous next_offset to continue."},limit:{type:"integer",minimum:1,maximum:100,default:50,description:"Maximum tasks requested for this page, from 1 to 100; defaults to 50."}}, additionalProperties: false } },
+          { name: "account_cloud_print_thumbnail", description: "Read the cover image of an owned task on the configured printer. Large task IDs can be supplied as decimal strings. Only supported cloud media hosts are eligible; URLs and credentials are not returned.", inputSchema: { type:"object",properties:{task_id:{description:"Owned task ID on the configured printer; use a decimal string for IDs above JavaScript's safe integer range.",anyOf:[{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER},{type:"string",pattern:"^[1-9][0-9]{0,19}$"}]}},required:["task_id"],additionalProperties:false } },
+          { name:"account_reprint_cloud_task", description:"Request an original completed job from its owned provider reference. Original G-code bytes and temperatures are not inspected; fresh printer checks and physical confirmation are required. No slicing or upload is performed. Optional current_mapping explicitly selects current physical slots while retaining the original nozzle binding.", inputSchema:{type:"object",properties:{task_id:{description:'Owned completed task ID; use a decimal string for IDs above the safe integer range.',anyOf:[{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER},{type:"string",pattern:"^[1-9][0-9]{0,19}$"}]},confirm_original_job_reference:{type:"boolean",const:true,description:'Set true to request the original completed-job reference, acknowledging that its G-code bytes and temperatures are not inspected.'},current_mapping:{type:"array",minItems:1,maxItems:64,description:'Optional complete explicit selection of current slots for every used filament; original nozzle bindings are retained and each slot is checked against fresh telemetry.',items:{type:'object',description:'One unique selected physical slot for a used source filament.',properties:{filamentId:{type:'integer',minimum:1,maximum:64,description:'One-based source project filament ID.'},ams:{type:'integer',minimum:0,maximum:255,description:'Canonical flat physical tray index.'},amsId:{type:'integer',minimum:0,maximum:255,description:'Physical AMS unit ID corresponding to the flat index.'},slotId:{type:'integer',minimum:0,maximum:255,description:'Slot ID within that AMS unit.'}},required:['filamentId','ams','amsId','slotId'],additionalProperties:false}}},required:["task_id","confirm_original_job_reference"],additionalProperties:false} },
+          {name:'account_reprint_hold',description:'Inspect or observe a durable reference-print hold. Recover requires explicit acknowledgment and a person to inspect the printer and account history; it never sends a printer command.',inputSchema:{type:'object',properties:{action:{type:'string',enum:['status','observe','recover'],description:'Choose status, observe a fresh report without automatically clearing the hold, or request human-confirmed recovery of a pending or unknown dispatch.'},acknowledge_review:{type:'boolean',description:'For recovery, set true after reviewing the printer and account history; a separate physical confirmation is still required.'}},required:['action'],additionalProperties:false}},
+          { name: "get_filament_inventory", description: "Read unified account reel rows alongside separate unmatched printer observations and reported slots. Unmatched observations may overlap account reels. Exact unique RFID/UUID matches only; unmatched library records are not proven unloaded. Printer status may be cached or incomplete and cloud weights are reported estimates. Library failures are reported without hiding printer slots.", inputSchema: { type: "object", properties: { include_library: { type: "boolean", description: "Read account cloud library (default true)." }, bambu_model: { type: "string", enum: [...VALID_BAMBU_MODELS], description: "Optional model for filament profile resolution." }, nozzle_diameter: { type: "string", description: "Optional nozzle diameter for profile resolution." } }, additionalProperties: false } },
+          { name: "account_logout", description: "Cancel login and remove the private local cached account session; does not revoke a remote session.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
           {
             name: "get_printer_status",
-            description: "Get the current status of the Bambu Lab printer",
+            description: "Get Bambu printer display status. Compact monitoring without raw telemetry is the default; use detail:full for the legacy full response. Use fresh:true for new MQTT state and error reports with a verified returned serial, observed model and observation timestamps. Fresh identity telemetry alone does not authorize printing or prove full print readiness.",
             inputSchema: {
               type: "object",
               properties: {
+                detail: { type: "string", enum: ["compact", "full"], description: "Compact allowlisted monitoring data (default), or full legacy response." },
+                fresh: {
+                  type: "boolean",
+                  description: "Require new MQTT telemetry with matching printer-returned serial and observed model; never use cached or configured identity. Default false preserves display status."
+                },
                 host: {
                   type: "string",
                   description: "Hostname or IP address of the printer (default: value from env)"
@@ -2552,7 +2989,7 @@ class BambuPrinterMCPServer {
           },
           {
             name: "get_printer_filaments",
-            description: "Get the live AMS/external filament inventory from the printer over MQTT, including loaded/empty slot summary, resolved slicer profile paths, match confidence, and recommended load_filaments when the printer model is known.",
+            description: "Get reported AMS and external filament slots, occupancy evidence, identifiers, weights and resolved slicer profiles. Reported metadata does not prove the physical contents; unknown slots remain unknown.",
             inputSchema: {
               type: "object",
               properties: {
@@ -2914,12 +3351,12 @@ class BambuPrinterMCPServer {
           },
           {
             name: "bambu_network_call",
-            description: "Call a raw FULU OrcaSlicer-bambulab BambuNetwork bridge method, optionally with an initialized network agent injected into the payload.",
+            description: "Call one of six allowlisted read-only FULU BambuNetwork bridge methods. Arbitrary mutations and printer commands are unavailable, including as a signed-control bypass. Optional agent initialization may occur.",
             inputSchema: {
               type: "object",
               properties: {
-                method: { type: "string", description: "FULU bridge method name, for example bridge.handshake, net.is_user_login, or net.get_user_selected_machine." },
-                payload: { type: "object", description: "JSON payload passed to the bridge method." },
+                method: { type: "string", description: "Allowed methods: bridge.handshake, net.is_user_login, net.get_user_id, net.get_user_name, net.get_user_avatar, net.get_user_nickanme." },
+                payload: { type: "object", description: "JSON payload for the selected allowlisted method; it cannot enable arbitrary bridge commands." },
                 with_agent: { type: "boolean", description: "When true, initialize a BambuNetwork agent and add its agent id to the payload before calling the method." },
                 bridge_command: { type: "string", description: "Override command for the FULU bridge host or macOS/WSL wrapper; defaults to BAMBU_NETWORK_BRIDGE_COMMAND. Per-call overrides require MCP_ALLOW_EXECUTABLE_ARG=1." },
                 bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory." },
@@ -2970,7 +3407,7 @@ class BambuPrinterMCPServer {
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm for auto-slicing (default: 0.4)." },
                 nozzle_diameters: { type: "array", minItems: 1, maxItems: 2, items: { type: "number", enum: [0.2, 0.4, 0.6, 0.8] }, description: "Complete per-nozzle diameters for pre-sliced jobs, e.g. [0.4, 0.6]. Omit to verify file metadata against every reported nozzle; cannot combine with nozzle_diameter." },
                 use_ams: { type: "boolean", description: "Whether to use the AMS; defaults to auto-detect from the 3MF mapping." },
-                ams_mapping: { type: "array", description: "AMS slot mapping array used by both local MCP printing and FULU PrintParams. Same tray values as print_3mf: 254 = external spool; on dual-nozzle printers 254 = left/deputy nozzle external and 255 = right/main nozzle external.", items: { type: "number" } },
+                ams_mapping: { type: "array", description: "AMS slot mapping array used by both local MCP printing and FULU PrintParams. Same tray values as print_3mf: 254 = external spool; on dual-nozzle printers 254 = left nozzle external and 255 = right nozzle external.", items: { type: "number" } },
                 ams_slots: { type: "array", description: "Per-used-filament AMS slot list, matching the local LAN print path (254/255 external spool rules as in print_3mf).", items: { type: "number" } },
                 ams_mapping_bridge: { type: "string", description: "Raw JSON string override for FULU PrintParams ams_mapping when the automatic array is not enough." },
                 ams_mapping2: { type: "string", description: "Raw JSON string for FULU PrintParams ams_mapping2, matching OrcaSlicer-bambulab's v1 AMS mapping field." },
@@ -2993,6 +3430,13 @@ class BambuPrinterMCPServer {
             }
           },
           ...CAMERA_STREAM_TOOLS,
+          { name: "remote_camera_snapshot", description: "Read one camera frame through direct in-process TUTK networking; returns an MCP JPEG image. Requires configured account and application signing credentials.", inputSchema: { type: "object", properties: { bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."} }, additionalProperties: false } },
+          { name: "remote_list_files", description: "List bounded model, video or timelapse metadata through direct in-process TUTK networking.", inputSchema: { type: "object", properties: {bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."}, kind: {type:"string",enum:["model","video","timelapse"],description:"Category of printer files to list."}, storage: {type:"string",enum:["","internal","external","emmc","udisk","sdcard","usb"],description:"Optional reported printer storage selector; empty selects the printer default."} }, required:["kind"],additionalProperties:false } },
+          { name: "remote_download_file", description: "Download one printer file through direct in-process TUTK networking, verify it and publish it into an existing workspace. Files are limited to 16 MiB and require normal inspection and safety checks before printing.", inputSchema: {type:"object",properties:{bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."},path:{type:"string",description:"Absolute printer file path returned by the remote list."},workspace_id:{type:"string",description:"Existing destination workspace ID."},filename:{type:"string",description:"Safe destination filename within the workspace."}},required:["path","workspace_id","filename"],additionalProperties:false} },
+          { name: "remote_upload_file", description: "Upload a verified workspace artifact to printer internal history without printing. History may rotate; explicit consent is required.", inputSchema: {type:"object",properties:{bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."},workspace_id:{type:"string",description:"ID of the existing workspace containing the artifact."},artifact_id:{type:"string",description:"ID of the verified source artifact in that workspace."},storage:{type:"string",enum:["emmc","udisk"],description:"Destination storage; currently only emmc is supported."},allow_history_rotation:{type:"boolean",description:"Set true to consent to possible rotation of printer history during upload."}},required:["workspace_id","artifact_id","storage"],additionalProperties:false} },
+          { name: "remote_delete_file", description: "Delete one freshly listed exact printer file after explicit confirmation. The list precheck is not atomic with deletion.", inputSchema: {type:"object",properties:{bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."},path:{type:"string",description:"Exact absolute printer file path, without wildcards or a trailing slash."},kind:{type:"string",enum:["model","video","timelapse"],description:"File category used for the fresh list precheck."},storage:{type:"string",enum:["","internal","external","emmc","udisk","sdcard","usb"],description:"Optional printer storage selector; empty selects the default."},confirm:{type:"boolean",description:"Set true to authorize deleting this exact file."},expected_size:{type:"integer",minimum:0,description:"Optional expected file size in bytes for the fresh list precheck."}},required:["path","kind","confirm"],additionalProperties:false} },
+          { name: "remote_archive_members", description: "List bounded member names in a checksum-verified printer ZIP or 3MF download.", inputSchema: {type:"object",properties:{bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."},path:{type:"string",description:"Absolute printer path of the ZIP or 3MF archive."},offset:{type:"integer",minimum:0,description:"Zero-based member offset; defaults to 0."},limit:{type:"integer",minimum:1,maximum:100,description:"Maximum member names to return, from 1 to 100; defaults to 50."}},required:["path"],additionalProperties:false} },
+          { name: "remote_archive_extract", description: "Extract one exact member of a verified printer archive into a workspace; this never starts a print.", inputSchema: {type:"object",properties:{bambu_serial:{type:"string",description:"Serial of the printer to use; defaults to the server's default printer."},path:{type:"string",description:"Absolute printer path of the ZIP or 3MF archive."},member:{type:"string",description:"Exact member name returned by remote_archive_members."},workspace_id:{type:"string",description:"Existing destination workspace ID."},filename:{type:"string",description:"Safe destination filename within the workspace."}},required:["path","member","workspace_id","filename"],additionalProperties:false} },
           {
             name: "camera_snapshot",
             description: "Capture a single JPEG frame from the printer's chamber camera. A1/P1 use TCP-on-6000; X1/P2S/H2/X2D use RTSP via ffmpeg. Returns JPEG as base64; pass save_path to also write the bytes to disk.",
@@ -3038,6 +3482,7 @@ class BambuPrinterMCPServer {
               type: "object",
               properties: {
                 filename: { type: "string", description: "Name for the file on the printer" },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "signed_mqtt"], description: "Raw G-code uses lan_mqtt_ftps; signed_mqtt refuses raw G-code because its internal transfer is limited to inspected 3MF projects." },
                 gcode: { type: "string", description: "G-code content to upload, or a readable local .gcode path. Required unless gcode_path is provided. For large files, prefer gcode_path." },
                 gcode_path: { type: "string", description: "Local path to a .gcode file to upload. Required unless gcode is provided. This avoids sending large G-code bodies through the MCP request." },
                 bambu_model: { type: "string", enum: [...VALID_BAMBU_MODELS], description: "Required printer model for inspecting the uploaded G-code, even when not starting it." },
@@ -3059,8 +3504,8 @@ class BambuPrinterMCPServer {
                 print: { type: "boolean", description: "Start printing after upload (default: false)" },
                 connection_mode: {
                   type: "string",
-                  enum: ["lan_mqtt_ftps", "bambu_native"],
-                  description: "Upload transport; bambu_native uses the installed Bambu networking plug-in for X2D or X1C and never starts printing."
+                  enum: ["lan_mqtt_ftps", "bambu_native", "signed_mqtt"],
+                  description: "Upload transport; signed_mqtt verifies an inspected 3MF internal-storage upload; bambu_native uses the installed Bambu networking plug-in for X2D or X1C and never starts printing."
                 },
                 bambu_model: {
                   type: "string",
@@ -3125,7 +3570,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "signed_mqtt"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -3139,7 +3584,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "signed_mqtt"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -3153,7 +3598,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "signed_mqtt"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -3368,8 +3813,8 @@ class BambuPrinterMCPServer {
                 },
                 connection_mode: {
                   type: "string",
-                  enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "bambu_connect"],
-                  description: "Print path: bambu_connect hands a printable file to the signed-in Bambu Connect app for cloud-mode review; X2D otherwise defaults to bambu_native (Bambu Studio's installed local networking plug-in, storing the job on a ready SD card or USB stick, otherwise internal eMMC); X1C may opt in to bambu_native, for example when its firmware refuses FTPS uploads with 553; lan_mqtt_ftps is the legacy direct MQTT/FTPS path; bambu_network uses the FULU bridge."
+                  enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "bambu_connect", "signed_mqtt", "signed_cloud"],
+                  description: "Print path: signed_cloud explicitly creates an account project and dispatches a cloud task, with no automatic replay; signed_mqtt uses verified internal 3MF transfer followed by configured signed MQTT; bambu_connect hands a printable file to Bambu Connect for review; X2D otherwise defaults to bambu_native. lan_mqtt_ftps is direct MQTT/FTPS; bambu_network uses the FULU bridge."
                 },
                 try_emmc_print: { type: "boolean", description: "X2D native printing: true stores the job on internal storage (eMMC), false on the SD card or USB stick (refused unless the printer reports one ready). Omit to use the card when ready, else eMMC; X1C requires fresh advertised internal-printing support before using eMMC. BAMBU_NATIVE_TRY_EMMC_PRINT sets a server default." },
                 connection_type: { type: "string", enum: ["cloud", "lan"], description: "BambuNetwork connection type when connection_mode is bambu_network; cloud uses restored internet printing, lan uses local bridge printing." },
@@ -3408,12 +3853,12 @@ class BambuPrinterMCPServer {
                 use_ams: { type: "boolean", description: "Whether to use the AMS (default: auto-detect from 3MF)" },
                 ams_mapping: {
                   type: "array",
-                  description: "Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
+                  description: "Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT nozzle external spool and 255 the RIGHT nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
                   items: { type: "number" }
                 },
                 ams_slots: {
                   type: "array",
-                  description: "Preferred AMS input: one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
+                  description: "Preferred AMS input: one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left nozzle external, 255 = right nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
                   items: { type: "number" }
                 },
                 auto_match_ams: {
@@ -3755,17 +4200,85 @@ class BambuPrinterMCPServer {
             },
             outputSchema: FUSION_EXPORT_OUTPUT_SCHEMA
           }
-        ].map(withAnnotations).map(withRemote)
+        ].map(withPrinterChoice).map(withAnnotations).map(withRemote) as ExtensionTool[])
+          // An extension declares its own hints and remote scope; this package's tables only fill what it leaves out.
+          .concat(this.extensions.flatMap(extension => extension.tools()).map(tool => ({
+            ...tool,
+            annotations: tool.annotations ?? withAnnotations(tool).annotations,
+            _meta: tool._meta?.[REMOTE_META_KEY] ? tool._meta : withRemote(tool)._meta,
+          })))
       };
+    };
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const listed = await listTools();
+      return internal || !this.hiddenTools.size ? listed : { ...listed, tools: listed.tools.filter(tool => !this.hiddenTools.has(tool.name)) };
     });
+    // A selected printer fills only the routing arguments each tool declares.
+    let toolArguments: Promise<Map<string, Set<string>>> | undefined;
+    const declaredArguments = async (tool: string) => (await (toolArguments ??= listTools().then(({ tools }) =>
+      new Map(tools.map(entry => [entry.name, new Set(Object.keys((entry.inputSchema as { properties?: object }).properties ?? {}))])))
+    )).get(tool);
 
     // A designer's settings extracted for this call are removed when it settles.
-    this.server.setRequestHandler(CallToolRequestSchema, (request, extra) => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
-      const { name, arguments: args } = request.params;
+    server.setRequestHandler(CallToolRequestSchema, (request, extra) => withRequestOwner(server, extra, () => withPrintDispatch(() => withExtractedSettingsCleanup(async () => {
+      extra.signal.throwIfAborted();
+      const { name, arguments: requestedArgs } = request.params;
+      if (!internal && this.hiddenTools.has(name)) throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+      const declared = await declaredArguments(name);
+      const extension = this.extensions.find(candidate => candidate.tools().some(tool => tool.name === name));
+      if (name === "list_configured_printers" || name === "get_agent_readiness" || extension?.usesPrinters
+        || (declared && ["printer", "bambu_serial", "host", "bambu_model"].some(key => declared.has(key)))) {
+        await syncAccountPrintersForCall(name, requestedArgs?.printer);
+      }
+      // An extension's tools name their printers themselves; they are not routed to one printer's connection arguments.
+      if (extension) {
+        try {
+          const result = await extension.handle(name, requestedArgs ?? {}, { signal: extra.signal });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], structuredContent: result };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // A tool with an output schema would fail the client's validation with this shape, so it gets text only.
+          const schema = extension.tools().find(tool => tool.name === name)?.outputSchema;
+          return { isError: true, content: [{ type: "text" as const, text: message }], ...(schema ? {} : { structuredContent: { status: "error", message, tool: name } }) };
+        }
+      }
+      let args: typeof requestedArgs;
+      try {
+        if (PRINTER_REGISTRY_ERROR && requestedArgs?.printer !== undefined) throw new PrinterSelectionError(PRINTER_REGISTRY_ERROR);
+        args = applyPrinterSelection(requestedArgs, PRINTER_REGISTRY, declared, {
+          mode: DEFAULT_BAMBU_CONNECTION_MODE, type: DEFAULT_BAMBU_CONNECTION_TYPE,
+          signedCloud: signedControlsRequested(process.env) && process.env.BAMBU_SIGNED_WRITE_TRANSPORT?.trim() === "cloud",
+        });
+      } catch (error) {
+        if (!(error instanceof PrinterSelectionError)) throw error;
+        return { isError: true, content: [{ type: "text" as const, text: error.message }] };
+      }
+      if (workspaceArtifactTools.some(tool => tool.name === name)) {
+        try {
+          const result = await handleWorkspaceArtifactTool(name, args ?? {}, { signal: extra.signal });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+        } catch (error) {
+          const failure = error instanceof WorkspaceArtifactError
+            ? { code: error.code, message: error.message, next_action: error.next_action }
+            : { code: "WORKSPACE_OPERATION_FAILED", message: "Workspace operation failed.", next_action: "Check workspace status before retrying." };
+          return { isError: true, content: [{ type: "text" as const, text: failure.message }], structuredContent: failure };
+        }
+      }
       const sendNativeCommand = (
         options: Parameters<typeof sendCommandWithBambuNative>[0],
         execution: Parameters<typeof sendCommandWithBambuNative>[1] = {}
-      ) => sendCommandWithBambuNative(options, { signal: extra.signal, ...execution });
+      ) => {
+        if (!signedRequested()) return sendCommandWithBambuNative(options, { signal: extra.signal, ...execution });
+        if (name === "x2d_native_control") throw new Error("Raw native commands are unavailable while signed controls are selected.");
+        const message = JSON.parse(options.messageJson) as { print?: Record<string, unknown> };
+        const command = message.print;
+        const allowed = new Set(["stop", "pause", "resume", "clean_print_error", "print_speed", "set_airduct", "ams_get_rfid", "ams_control", "skip_objects", "gcode_line"]);
+        if (!command || typeof command.command !== "string" || !allowed.has(command.command)) throw new Error("This control is not supported by the selected signed route.");
+        return resolveSignedControlConfiguration(process.env, options.host, options.token, options.serial).then(config => {
+          if (!config) throw new Error("Signed control configuration is unavailable.");
+          return sendSignedControl(config, options.serial, command as CommandInput, execution.signal ?? extra.signal, execution.beforeDispatch, execution.assertActive);
+        }).then(() => ({ status: "success", message: "Signed command acknowledged by the MQTT broker. Check printer status for the outcome." }));
+      };
 
       const progressToken = extra._meta?.progressToken;
       let progressNotifications = Promise.resolve();
@@ -3806,7 +4319,9 @@ class BambuPrinterMCPServer {
       }
       const host = String(args?.host || DEFAULT_HOST);
       const bambuSerial = String(args?.bambu_serial || DEFAULT_BAMBU_SERIAL);
-      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN);
+      // An access code the account filled in for a configured printer counts too.
+      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN ||
+        PRINTER_REGISTRY.find(p => p.serial === bambuSerial.trim().toUpperCase())?.token || "");
       const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
         (DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
       // Resolved lazily: the Linux availability check reads files, and most
@@ -3815,7 +4330,8 @@ class BambuPrinterMCPServer {
       let nativeUnavailable: string | null | undefined;
       const nativeUnavailableReason = () =>
         (nativeUnavailable ??= x2dTarget ? bambuNativeUnavailableReason() ?? null : "The selected printer is not an X2D.");
-      const nativeControls = () => nativeUnavailableReason() === null;
+      const signedRequested = () => signedControlsRequested(process.env) || resolveConnection(args).mode === "signed_mqtt";
+      const nativeControls = () => signedRequested() || nativeUnavailableReason() === null;
       // Linux sent X2D stop and heater-off over MQTT before the native route
       // existed. Send them over both routes there: a stuck helper must not
       // delay an emergency control, and a repeated stop or heater-off is
@@ -3832,6 +4348,7 @@ class BambuPrinterMCPServer {
           command === "resume" ? { signal: extra.signal, assertActive, beforeDispatch } : undefined);
         // The selected route decides first: a job started over FULU's bridge (LAN or cloud) is controlled there,
         // even on an X2D whose native plug-in is installed. Otherwise an X2D uses its native route when it can.
+        if (signedRequested()) return nativeCommand;
         const route = resolveConnection(args);
         if (route.mode !== "bambu_network" && nativeControls()) {
           return command === "stop"
@@ -3925,8 +4442,136 @@ class BambuPrinterMCPServer {
             });
             break;
           }
+          case "account_status": {
+            if (args && Object.keys(args).length) throw new Error("account_status does not accept arguments.");
+            const configured=[process.env.BAMBU_SIGNED_CLOUD_BROKER,process.env.BAMBU_SIGNED_CLOUD_USERNAME,process.env.BAMBU_SIGNED_CLOUD_TOKEN].filter(Boolean).length;
+            const status=await accountManager.status();
+            result = { ...status, configuredCredentialSource:configured===3?"explicit":configured===0?"account_session":"incomplete_explicit", configuredRefreshable:configured===3?false:configured===0?status.refreshState==="available":null, liveValidated: false, note: "Ready means a cached session exists and is not known to be expired; it has not been validated online. Explicit configured cloud tokens take precedence and cannot be refreshed by this session." };
+            break;
+          }
+          case "account_login": {
+            if (!args || Object.keys(args).some(key => key !== "region") || (args.region !== "global" && args.region !== "china")) throw new Error("account_login requires only region: global or china.");
+            const login = await accountManager.beginInteractiveLogin({region: args.region});
+            result = { url: login.url, expiresAt: login.expiresAt, note: "Open this temporary local URL in a browser to sign in. Enter credentials and verification codes only there." };
+            break;
+          }
+          case "account_setup_signing": {
+            if (!args || Object.keys(args).some(key => key !== "region" && key !== "method") || (args.region !== "global" && args.region !== "china") || (args.method !== undefined && !["automatic", "apk", "files"].includes(String(args.method)))) throw new Error("account_setup_signing requires region and an optional supported source method.");
+            if (process.env.BAMBU_SIGNING_BOOTSTRAP_ENABLED !== "true") throw new Error("Signing credential issuance is not enabled by the server operator.");
+            const directory = process.env.BAMBU_SIGNING_DIR?.trim();
+            const bootstrapFile = process.env.BAMBU_SIGNING_BOOTSTRAP_FILE?.trim();
+            const wrappingCertificateFile = process.env.BAMBU_SIGNING_WRAPPING_CERTIFICATE_FILE?.trim();
+            const sourceApk = process.env.BAMBU_SIGNING_SOURCE_APK?.trim();
+            if (!directory) throw new Error("A private signing directory must be configured.");
+            const method = args.method ?? (sourceApk || bootstrapFile || wrappingCertificateFile ? (sourceApk ? "apk" : "files") : "automatic");
+            if ((method === "apk" && (!sourceApk || bootstrapFile || wrappingCertificateFile)) || (method === "files" && (!bootstrapFile || !wrappingCertificateFile || sourceApk))) throw new Error("The selected signing source is incomplete or conflicting.");
+            const signal = AbortSignal.any([extra.signal, AbortSignal.timeout(600_000)]);
+            signal.throwIfAborted();
+            const { provisionSigningCredentials, provisionSigningCredentialsFromApk, provisionSigningCredentialsFromOfficialPackage } = await import("./signing/bootstrap.js");
+            const region = args.region === "china" ? "cn" : "global";
+            if (method === "automatic") result = { status: "issued", ...await provisionSigningCredentialsFromOfficialPackage({directory, region, signal}) };
+            else if (method === "apk") result = { status: "issued", ...await provisionSigningCredentialsFromApk({directory, apkFile:sourceApk!, region, signal}) };
+            else result = { status: "issued", ...await provisionSigningCredentials({directory, bootstrapFile:bootstrapFile!, wrappingCertificateFile:wrappingCertificateFile!, region, signal}) };
+            break;
+          }
+          case "account_cancel_login":
+            if (args && Object.keys(args).length) throw new Error("account_cancel_login does not accept arguments.");
+            accountManager.cancelInteractiveLogin(); result = { status: "cancelled" }; break;
+          case "account_list_printers":
+            if (args && Object.keys(args).length) throw new Error("account_list_printers does not accept arguments.");
+            result = { printers: await accountManager.listPrinters() }; break;
+          case "list_configured_printers":
+            if (args && Object.keys(args).length) throw new Error("list_configured_printers does not accept arguments.");
+            result = { printers: describePrinters(PRINTER_REGISTRY), ...(PRINTER_REGISTRY_ERROR ? { error: PRINTER_REGISTRY_ERROR } : {}),
+              ...(ACCOUNT_PRINTERS?.lastError ? { account_error: ACCOUNT_PRINTERS.lastError } : {}) }; break;
+          case "account_list_filament_inventory":
+            if (args && Object.keys(args).length) throw new Error("account_list_filament_inventory does not accept arguments.");
+            result = await accountManager.listFilamentInventory(process.env, extra.signal);
+            break;
+          case "account_filament_manager":
+            if (!args || Object.keys(args).some(key => key !== "operation" && key !== "payload") || typeof args.operation !== "string") throw new Error("account_filament_manager requires an operation and optional payload.");
+            result = await accountManager.filamentAction(args.operation, args.payload, String(bambuSerial), process.env, extra.signal);
+            break;
+          case "account_cloud_print_history":
+            if (args && Object.keys(args).some(key=>key!=="offset" && key!=="limit")) throw new Error("account_cloud_print_history accepts only offset and limit.");
+            result = await accountManager.cloudPrintHistoryPage(String(bambuSerial), {offset:args?.offset as number | undefined,limit:args?.limit as number | undefined}, process.env, extra.signal);
+            break;
+          case "account_cloud_print_thumbnail": {
+            if (!args || Object.keys(args).some(key=>key!=="task_id") || !(typeof args.task_id==="number" && Number.isSafeInteger(args.task_id) && args.task_id>0 || typeof args.task_id==="string" && /^[1-9]\d{0,19}$/.test(args.task_id))) throw new Error("account_cloud_print_thumbnail requires a valid task_id.");
+            const cover=await accountManager.cloudPrintHistoryCover(String(bambuSerial),args.task_id as number | string,process.env,extra.signal);
+            return {content:[{type:"text",text:JSON.stringify({task_id:args.task_id,mimeType:cover.mimeType,bytes:cover.bytes.length})},{type:"image",data:cover.bytes.toString('base64'),mimeType:cover.mimeType}]};
+          }
+          case "account_reprint_cloud_task": {
+            if(!args || Object.keys(args).some(key=>key!=="task_id"&&key!=="confirm_original_job_reference"&&key!=="current_mapping") || args.confirm_original_job_reference!==true || !(typeof args.task_id==='number'&&Number.isSafeInteger(args.task_id)&&args.task_id>0 || typeof args.task_id==='string'&&/^[1-9]\d{0,19}$/.test(args.task_id))) throw new Error('A valid task_id and confirm_original_job_reference:true are required.');
+            if(args.current_mapping!==undefined && (!Array.isArray(args.current_mapping)||args.current_mapping.length<1||args.current_mapping.length>64||args.current_mapping.some(row=>!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).sort().join(',')!=='ams,amsId,filamentId,slotId'||!['filamentId','ams','amsId','slotId'].every(key=>Number.isSafeInteger((row as Record<string,unknown>)[key]))))) throw new Error('Invalid current mapping.');
+            if(!signedControlsRequested(process.env)||process.env.BAMBU_CLOUD_PRINT_ENABLED!=='true') throw new Error('Completed-job reprint requires enabled signed controls and BAMBU_CLOUD_PRINT_ENABLED=true.');
+            const account=await accountManager.beginCompletedJobAccount(bambuSerial,process.env,extra.signal);
+            result=await withPrinterOperation(host,bambuSerial,async assertActive=>{
+              // This route needs only signing paths and renewal settings. The account
+              // capability above already owns its credential and binding lifecycle.
+              const configEnv=process.env.BAMBU_SIGNED_WRITE_TRANSPORT?.trim()==='cloud' && !process.env.BAMBU_SIGNED_CLOUD_BROKER && !process.env.BAMBU_SIGNED_CLOUD_USERNAME && !process.env.BAMBU_SIGNED_CLOUD_TOKEN
+                ? {...process.env,BAMBU_SIGNED_CLOUD_BROKER:'mqtts://placeholder.invalid',BAMBU_SIGNED_CLOUD_USERNAME:'placeholder',BAMBU_SIGNED_CLOUD_TOKEN:'placeholder'} : process.env;
+              const signing=signedControlConfiguration(configEnv,host,bambuToken);
+              if(!signing)throw new Error('Signed cloud configuration is unavailable.');
+              const {handyClientHeaders,createHttpProof}=await import('./signing/http-proof.js');
+              return executeReferenceReprint({account,serial:bambuSerial,taskId:String(args.task_id),signal:extra.signal,assertActive,currentMapping:args.current_mapping as import('./account/reprint.js').CurrentMapping | undefined,
+                readStatus:()=>this.bambu.getSafetyStatus(host,bambuSerial,bambuToken,{requireObservedSerial:true}),
+                confirm:(status,reference)=>this.bambu.confirmCompletedJobReferencePreflight(bambuSerial,status,{sourceTaskId:reference.sourceTaskId,model:reference.declared.deviceModel,nozzles:reference.declared.nozzleDiameters,materials:reference.declared.materials.map(m=>`${m.type} (filament ${m.id}, nozzle ${m.nozzle}, tray ${reference.payload.amsMapping?.[m.id-1]})`)}),
+                assertPreflight:(status,preflight)=>this.bambu.assertPrintPreflight(status,preflight),
+                headers:async()=>({...await handyClientHeaders(signing.sequenceStore,process.env.BAMBU_HANDY_OS_VERSION?.trim()||''),...await createHttpProof(signing.operatorPemDirectory,undefined,signing.autoRenew)}),
+                prepareHandoff:()=>markReferenceUnknown(bambuSerial),discardHandoff:nonce=>discardUnsentReferenceHold(bambuSerial,nonce),onDispatch:()=>markPrintCommandSent(),onAccepted:id=>bindReferenceTask(bambuSerial,id)});
+            },true);
+            break;
+          }
+          case "account_reprint_hold": {
+            if(!args||Object.keys(args).some(key=>key!=='action'&&key!=='acknowledge_review')||!['status','observe','recover'].includes(String(args.action)))throw new Error('Choose status, observe, or recover.');
+            if(args.action==='recover' && args.acknowledge_review!==true)throw new Error('Explicit acknowledgment of printer and history review is required.');
+            const recoveryAccount=args.action==='recover'?await accountManager.beginCompletedJobAccount(bambuSerial,process.env,extra.signal):undefined;
+            const hold=await inspectReferenceHold(bambuSerial);
+            if(args.action==='status'){result={state:hold.state,...(hold.taskId?{taskId:hold.taskId}:{})};break;}
+            if(hold.state==='none'){result={state:'none'};break;}
+            if(args.action==='observe') {
+              const status=await this.bambu.getSafetyStatus(host,bambuSerial,bambuToken,{requireObservedSerial:true});
+              result={state:await observeReferenceHold(bambuSerial,status),...(hold.taskId?{taskId:hold.taskId}:{})};break;
+            }
+            if(!hold.nonce||!recoveryAccount)throw new Error('Explicit acknowledgment of printer and history review is required.');
+            await recoveryAccount.assertCurrent(true);
+            await this.bambu.confirmHardwareAction(`Clear the durable reference-print hold for ${bambuSerial}? Inspect the printer and account history, resolve any unknown or still-active job, and confirm the bed and printer are safe. This does not send a printer command.`,true);
+            const status=await this.bambu.getSafetyStatus(host,bambuSerial,bambuToken,{requireObservedSerial:true});
+            const model=normalizeModel(status?.model ?? status?.raw?.model);if(!model)throw new Error('Fresh printer model is unavailable.');
+            validatePrinterState(status,{model,nozzleDiameters:[],verifyMaterials:false});
+            extra.signal.throwIfAborted();await clearReferenceHold(bambuSerial,hold.nonce,async removeHold=>recoveryAccount.withLockedAuthority(()=>{recoveryAccount.assertGenerationCurrent();extra.signal.throwIfAborted();validatePrinterState(status,{model,nozzleDiameters:[],verifyMaterials:false});removeHold();}),extra.signal);result={state:'cleared',recovery:'human_confirmed'};break;
+          }
+          case "account_logout":
+            if (args && Object.keys(args).length) throw new Error("account_logout does not accept arguments.");
+            await accountManager.logout(); result = { status: "logged_out", remote_revoked: false }; break;
+          case "get_agent_guide":
+            if (args && Object.keys(args).some(key => key !== "topic")) throw new Error("get_agent_guide accepts only topic.");
+            result = getAgentGuide(args?.topic, internal ? undefined : this.hiddenResources);
+            break;
+          case "get_agent_readiness":
+            if (args && Object.keys(args).length) throw new Error("get_agent_readiness does not accept arguments.");
+          {
+            // The default printer may come from the environment or from the signed-in Bambu account.
+            const defaultPrinter = PRINTER_REGISTRY.find(p => p.isDefault);
+            result = getAgentReadiness({
+              printerHostConfigured: Boolean(process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST || defaultPrinter?.host),
+              printerSerialConfigured: Boolean(DEFAULT_BAMBU_SERIAL || defaultPrinter?.serial),
+              printerTokenConfigured: Boolean(DEFAULT_BAMBU_TOKEN || defaultPrinter?.token),
+              printerModelConfigured: Boolean(DEFAULT_BAMBU_MODEL || defaultPrinter?.model),
+              signedPrintSelected: DEFAULT_BAMBU_CONNECTION_MODE === "signed_mqtt",
+              printerTlsCaConfigured: Boolean(process.env.BAMBU_PRINTER_TLS_CA_FILE?.trim() && path.isAbsolute(process.env.BAMBU_PRINTER_TLS_CA_FILE.trim())),
+              ...signedReadinessContext(),
+            });
+            break;
+          }
           case "get_printer_status":
-            result = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+            if (args?.detail !== undefined && args.detail !== "compact" && args.detail !== "full") throw new Error("detail must be compact or full.");
+            if (args?.fresh !== undefined && typeof args.fresh !== "boolean") throw new Error("fresh must be a boolean.");
+            result = args?.fresh === true
+              ? await this.bambu.getSafetyStatus(host, bambuSerial, bambuToken, { requireObservedSerial: true })
+              : await this.bambu.getStatus(host, bambuSerial, bambuToken);
+            if (args?.detail !== "full") result = compactPrinterStatus(result, args?.fresh === true);
             break;
 
           case "get_printer_filaments": {
@@ -3938,8 +4583,34 @@ class BambuPrinterMCPServer {
               bambuSerial,
               bambuToken,
               normalizedModel,
-              nozzleDiam
+              nozzleDiam,
+              true
             );
+            break;
+          }
+
+          case "get_filament_inventory": {
+            if (args?.include_library !== undefined && typeof args.include_library !== "boolean") throw new Error("include_library must be a boolean.");
+            const requestedModel = String(args?.bambu_model ?? DEFAULT_BAMBU_MODEL ?? "").trim().toLowerCase();
+            const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
+            const loaded = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER), true);
+            extra.signal.throwIfAborted();
+            let library: Record<string, unknown> = { status: "not_requested" };
+            let matches: ReturnType<typeof matchFilamentLibrary> | null = null;
+            let cloudSnapshot: CloudFilamentInventory | null = null;
+            if (args?.include_library !== false) {
+              try {
+                const snapshot = await accountManager.listFilamentInventory(process.env, extra.signal);
+                cloudSnapshot = snapshot;
+                matches = matchFilamentLibrary(snapshot.spools, loaded.trays);
+                library = { status: "available", ...snapshot };
+              } catch {
+                extra.signal.throwIfAborted();
+                // The source may be unavailable or incomplete; never leak cloud response or credentials.
+                library = { status: "unavailable", reason: "Account library retrieval could not be completed. Check account configuration and connectivity." };
+              }
+            }
+            result = { ...unifyFilamentInventory(cloudSnapshot, loaded.trays), printer: loaded, library, matches, note: "Printer reports can be cached or incomplete; no match or an absent tray does not prove a reel is unloaded. Cloud weights are reported values, not physical measurements." };
             break;
           }
 
@@ -4080,6 +4751,54 @@ class BambuPrinterMCPServer {
             result = this.bambu.cameraStreamStop(host, bambuSerial);
             break;
 
+          case "remote_camera_snapshot":
+          case "remote_list_files":
+          case "remote_download_file":
+          case "remote_upload_file":
+          case "remote_delete_file":
+          case "remote_archive_members":
+          case "remote_archive_extract": {
+            const fields:Record<string,string[]>={remote_camera_snapshot:[],remote_list_files:['kind','storage'],remote_download_file:['path','workspace_id','filename'],remote_upload_file:['workspace_id','artifact_id','storage','allow_history_rotation'],remote_delete_file:['path','kind','storage','confirm','expected_size'],remote_archive_members:['path','offset','limit'],remote_archive_extract:['path','member','workspace_id','filename']};
+            if(args&&Object.keys(args).some(key=>key!=='bambu_serial'&&!fields[name].includes(key)))throw new Error('Invalid remote operation arguments.');
+            if(!bambuSerial.trim())throw new Error('No printer selected: pass printer, or sign in to the Bambu account so its default printer is known.');
+            if(process.env.BAMBU_TUTK_ENABLED!=='true')throw new Error('Remote camera and file transport is not enabled by the server operator.');
+            const signingDirectory=process.env.BAMBU_SIGNING_DIR?.trim(),stateDirectory=process.env.BAMBU_SIGNING_STATE_DIR?.trim(),osVersion=process.env.BAMBU_HANDY_OS_VERSION?.trim(),lockFile=process.env.BAMBU_TUTK_OPERATION_LOCK_FILE?.trim();
+            if(!signingDirectory||!stateDirectory||!osVersion||!lockFile)throw new Error('Remote camera and file transport is not fully configured.');
+            const {runTutkOperation,runRemoteArchive}=await import('./tutk.js');
+            const {MutationFailure}=await import('./tutk-direct/mutations.js');
+            const {createHttpProof,httpProofRenewalConfiguration}=await import('./signing/http-proof.js');
+            const autoRenew=httpProofRenewalConfiguration(process.env,signingDirectory);
+            const base={serial:bambuSerial,signingDirectory,stateDirectory,osVersion,lockFile,signal:extra.signal};
+            let boundCredentials:Awaited<ReturnType<typeof accountManager.getConfiguredCloudMqttCredentials>>|undefined;const deps={credentials:async(serial:string)=>{boundCredentials??=await accountManager.getConfiguredCloudMqttCredentials(serial,process.env,extra.signal);await boundCredentials.assertCurrent();boundCredentials.assertGenerationCurrent();return boundCredentials;},proof:(directory:string)=>createHttpProof(directory,undefined,autoRenew)};
+            const validPath=(value:unknown):value is string=>typeof value==='string'&&value.startsWith('/')&&value.length<=1024&&!/[\x00-\x1f\x7f]/.test(value)&&!value.split('/').some(p=>p==='..'||p==='.');
+            const validWorkspace=(value:unknown):value is string=>typeof value==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+            const validFilename=(value:unknown):value is string=>typeof value==='string'&&value.length<=200&&/^(?:[^/\\\x00-\x1f]+\.(stl|3mf|step|stp|obj|amf|svg|gcode|png|jpe?g|webp|mp4|mov|xml|json|config|txt|rels|model)|\.rels)$/i.test(value);
+            const listOperation=()=>{if(typeof args?.kind!=='string'||!['model','video','timelapse'].includes(args.kind)||(args.storage!==undefined&&(typeof args.storage!=='string'||!['','internal','external','emmc','udisk','sdcard','usb'].includes(args.storage))))throw new Error('Invalid remote file selector.');return {operation:'list' as const,kind:args.kind as 'model'|'video'|'timelapse',storage:(args.storage??'') as ''|'internal'|'external'|'emmc'|'udisk'|'sdcard'|'usb'};};
+            const publish=async(bytes:Buffer,workspace_id:string,filename:string)=>{const sha256=createHash('sha256').update(bytes).digest('hex');const upload=await handleWorkspaceArtifactTool('workspace_upload_begin',{workspace_id,filename,size_bytes:bytes.length,sha256},{signal:extra.signal});const upload_id=String(upload.upload_id);try{for(let offset=0;offset<bytes.length;offset+=512*1024)await handleWorkspaceArtifactTool('workspace_upload_chunk',{workspace_id,upload_id,offset,data_base64:bytes.subarray(offset,offset+512*1024).toString('base64')},{signal:extra.signal});return await handleWorkspaceArtifactTool('workspace_upload_finish',{workspace_id,upload_id},{signal:extra.signal,assertAuthority:async()=>{if(!boundCredentials)throw new Error('Remote authority unavailable.');await boundCredentials.assertCurrent();boundCredentials.assertGenerationCurrent();if(extra.signal.aborted)throw new Error('Remote operation cancelled.');}});}catch(error){await handleWorkspaceArtifactTool('workspace_upload_abort',{workspace_id,upload_id}).catch(()=>{});throw error;}};
+            if(name==='remote_archive_members'||name==='remote_archive_extract'){
+              if(!validPath(args?.path))throw new Error('Invalid remote file path.');
+              if(name==='remote_archive_members'){const offset=args?.offset??0,limit=args?.limit??50;if(!Number.isSafeInteger(offset)||Number(offset)<0||!Number.isSafeInteger(limit)||Number(limit)<1||Number(limit)>100)throw new Error('Invalid archive page.');const archive=await runRemoteArchive({...base,path:args.path},deps);const at=Number(offset),end=Math.min(archive.entries.length,at+Number(limit));result={members:archive.entries.slice(at,end),total:archive.entries.length,next_offset:end<archive.entries.length?end:null};break;}
+              if(typeof args?.member!=='string'||!validWorkspace(args.workspace_id)||!validFilename(args.filename))throw new Error('Invalid archive destination.');await handleWorkspaceArtifactTool('workspace_status',{workspace_id:args.workspace_id},{signal:extra.signal});const archive=await runRemoteArchive({...base,path:args.path,member:args.member},deps);if(!archive.bytes)throw new Error('Archive member unavailable.');result=await publish(archive.bytes,args.workspace_id,args.filename);break;
+            }
+            let operation:import('./tutk.js').TutkOperation;
+            if(name==='remote_camera_snapshot')operation={operation:'camera'};
+            else if(name==='remote_list_files')operation=listOperation();
+            else if(name==='remote_upload_file'){
+              if(!validWorkspace(args?.workspace_id)||typeof args?.artifact_id!=='string'||args.storage!=='emmc'||args.allow_history_rotation!==true)throw new Error('Upload requires internal eMMC and explicit history rotation consent; external storage is not yet supported.');
+              const info=await handleWorkspaceArtifactTool('workspace_artifact_info',{workspace_id:args.workspace_id,artifact_id:args.artifact_id},{signal:extra.signal});const size=Number(info.size_bytes);if(!Number.isSafeInteger(size)||size<1||size>16*1024*1024||typeof info.sha256!=='string'||typeof info.filename!=='string')throw new Error('Invalid or oversized source artifact.');const chunks:Buffer[]=[];for(let offset=0;offset<size;offset+=256*1024){const part=await handleWorkspaceArtifactTool('workspace_artifact_read',{workspace_id:args.workspace_id,artifact_id:args.artifact_id,offset,length:Math.min(256*1024,size-offset)},{signal:extra.signal});if(typeof part.data_base64!=='string')throw new Error('Artifact read failed.');chunks.push(Buffer.from(part.data_base64,'base64'));}const bytes=Buffer.concat(chunks);if(bytes.length!==size||createHash('sha256').update(bytes).digest('hex')!==info.sha256)throw new Error('Artifact changed during read.');operation={operation:'upload',bytes,name:info.filename,storage:'emmc',allowHistoryRotation:true};
+            }else if(name==='remote_delete_file'){
+              if(!validPath(args?.path)||/[\*?\[\]]/.test(args.path)||args.path.endsWith('/')||args.confirm!==true||(args.expected_size!==undefined&&(!Number.isSafeInteger(args.expected_size)||Number(args.expected_size)<0)))throw new Error('Deletion requires an exact path and explicit confirmation.');const selected=listOperation();operation={operation:'delete',path:args.path,confirm:true,kind:selected.kind,storage:selected.storage,...(args.expected_size!==undefined?{expectedSize:Number(args.expected_size)}:{})};
+            }else{
+              if(!validPath(args?.path)||!validWorkspace(args.workspace_id)||!validFilename(args.filename))throw new Error('Invalid remote download destination.');await handleWorkspaceArtifactTool('workspace_status',{workspace_id:args.workspace_id},{signal:extra.signal});operation={operation:'download',path:args.path};
+            }
+            let remote:import('./tutk.js').TutkResult;try{remote=await runTutkOperation({...base,operation},deps);}catch(error){if(error instanceof MutationFailure){result={receipt:error.receipt};break;}throw error;}
+            if(remote.kind==='camera'&&operation.operation==='camera')return {content:[{type:'image',data:remote.jpeg.toString('base64'),mimeType:'image/jpeg'}]};
+            if(remote.kind==='list'&&operation.operation==='list'){result={files:remote.files};break;}
+            if(remote.kind==='upload'||remote.kind==='delete'){result=remote;break;}
+            if(remote.kind!=='download'||operation.operation!=='download'||!validWorkspace(args?.workspace_id)||!validFilename(args.filename))throw new Error('Unexpected remote operation response.');
+            result={...await publish(remote.bytes,args.workspace_id,args.filename),printer_md5:remote.md5};break;
+          }
+
           case "camera_snapshot": {
             const snapshotModel = (args?.bambu_model as string | undefined) ?? process.env.BAMBU_MODEL ?? process.env.BAMBU_PRINTER_MODEL;
             result = await this.bambu.cameraSnapshot(host, bambuSerial, bambuToken, {
@@ -4113,12 +4832,16 @@ class BambuPrinterMCPServer {
             if (!args?.filename) {
               throw new Error("Missing required parameter: filename");
             }
+            if (resolveConnection(args).mode === "signed_mqtt") throw new Error("signed_mqtt internal upload supports inspected 3MF projects only; no file was uploaded.");
             const uploadSource = resolveUploadGcodeSource(args as Record<string, unknown>);
             try {
               const uploadModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
-              result = await this.bambu.uploadFile(
-                host, bambuSerial, bambuToken, uploadSource.filePath, String(args.filename), false, uploadModel
-              );
+              const route = resolveConnection(args, uploadModel).mode;
+              if (route === "signed_mqtt") {
+                result = await this.uploadFileViaSignedInternal(uploadSource.filePath, String(args.filename), uploadModel, host, bambuSerial, bambuToken, extra.signal);
+              } else {
+                result = await this.bambu.uploadFile(host, bambuSerial, bambuToken, uploadSource.filePath, String(args.filename), false, uploadModel);
+              }
             } finally {
               if (uploadSource.cleanupDir) {
                 fs.rmSync(uploadSource.cleanupDir, { recursive: true, force: true });
@@ -4131,7 +4854,11 @@ class BambuPrinterMCPServer {
             if (!args?.file_path || !args?.filename) {
               throw new Error("Missing required parameters: file_path and filename");
             }
-            if (String(args?.connection_mode || "").trim().toLowerCase() === "bambu_native") {
+            if (resolveConnection(args).mode === "signed_mqtt") {
+              if (args.print) throw new Error("Signed internal upload never starts printing; use print_3mf.");
+              const model = await this.resolveBambuModel(args?.bambu_model as string | undefined);
+              result = await this.uploadFileViaSignedInternal(String(args.file_path), String(args.filename), model, host, bambuSerial, bambuToken, extra.signal);
+            } else if (String(args?.connection_mode || "").trim().toLowerCase() === "bambu_native") {
               result = await this.uploadFileViaBambuNative(
                 args as Record<string, any>, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal
               );
@@ -4151,6 +4878,7 @@ class BambuPrinterMCPServer {
 
           case "start_print":
           case "start_print_job": {
+            if (signedRequested()) throw new Error("Signed controls do not support raw gcode_file start. Use a checked print_3mf route; nothing was sent.");
             if (!args?.filename) {
               throw new Error("Missing required parameter: filename");
             }
@@ -4173,6 +4901,7 @@ class BambuPrinterMCPServer {
             break;
 
           case "x2d_native_control": {
+            if (signedRequested()) throw new Error("Raw native commands are unavailable while signed controls are selected.");
             if (!args?.message_json) {
               throw new Error("Missing required parameter: message_json");
             }
@@ -4196,7 +4925,7 @@ class BambuPrinterMCPServer {
             result = await this.bambu.clearHmsErrors(host, bambuSerial, bambuToken,
               nativeControls()
                 ? (assertActive, beforeDispatch) => sendNativeCommand({ host, serial: bambuSerial, token: bambuToken,
-                    messageJson: JSON.stringify({ print: { command: "clean_print_error", param: "", sequence_id: String(Date.now()) } }), qos: 1 }, { signal: extra.signal, assertActive, beforeDispatch })
+                    messageJson: JSON.stringify({ print: { command: "clean_print_error", sequence_id: String(Date.now()) } }), qos: 1 }, { signal: extra.signal, assertActive, beforeDispatch })
                 : undefined);
             break;
 
@@ -4261,7 +4990,7 @@ class BambuPrinterMCPServer {
             if (nativeControls()) {
               const amsId = Number(args.ams_id);
               const slotId = Number(args.slot_id);
-              if ((!Number.isInteger(amsId) || (amsId < 0 || amsId > 3)) && amsId !== 128) {
+              if ((!Number.isInteger(amsId) || (amsId < 0 || amsId > 3)) && !(amsId === 128 && x2dTarget)) {
                 throw new Error("X2D ams_id must be 0 to 3, or 128 for AMS-HT.");
               }
               if (!Number.isInteger(slotId) || slotId < 0 || slotId > 3 || (amsId === 128 && slotId !== 0)) {
@@ -4307,11 +5036,12 @@ class BambuPrinterMCPServer {
               heaterModel || undefined,
               args?.material !== undefined ? String(args.material) : undefined,
               Number(args?.nozzle_diameter ?? DEFAULT_NOZZLE_DIAMETER),
-              (args.temperature === 0 ? nativeControls() : heaterModel === "x2d" && bambuNativeControlsAvailable())
+              (signedRequested() || (args.temperature === 0 ? nativeControls() : heaterModel === "x2d" && bambuNativeControlsAvailable()))
                 ? (heater, target, assertActive, beforeDispatch) => {
+                    const signedGcode = `${heater === "bed" ? "M140" : "M104"}${heater === "nozzle" && target > 0 ? " T0" : ""} S${target}\n`;
                     const native = () => sendNativeCommand({ host, serial: bambuSerial, token: bambuToken,
-                      messageJson: buildBambuNativeTemperatureCommand(heater, target).messageJson }, { signal: extra.signal, assertActive, beforeDispatch });
-                    return target === 0
+                      messageJson: signedRequested() ? JSON.stringify({ print: { command: "gcode_line", param: signedGcode } }) : buildBambuNativeTemperatureCommand(heater, target).messageJson }, { signal: extra.signal, assertActive, beforeDispatch });
+                    return target === 0 && !signedRequested()
                       ? linuxEmergency(native, signal => this.bambu.sendHeaterOffOverMqtt(host, bambuSerial, bambuToken, heater, signal))()
                       : native();
                   }
@@ -4325,23 +5055,27 @@ class BambuPrinterMCPServer {
               throw new Error("Missing required parameters: fan and speed");
             }
             if (nativeControls()) {
-              const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-              const printerState = String(status?.raw?.gcode_state ?? status?.raw?.print?.gcode_state ?? status?.gcode_state ?? status?.status ?? "").toUpperCase();
-              if (printerState === "RUNNING" && args?.confirm_during_print !== true) {
-                throw new Error("The X2D is currently printing. Re-submit with confirm_during_print=true after explicit user confirmation.");
+              if (x2dTarget) {
+                const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+                const printerState = String(status?.raw?.gcode_state ?? status?.raw?.print?.gcode_state ?? status?.gcode_state ?? status?.status ?? "").toUpperCase();
+                if (printerState === "RUNNING" && args?.confirm_during_print !== true) {
+                  throw new Error("The X2D is currently printing. Re-submit with confirm_during_print=true after explicit user confirmation.");
+                }
               }
               const fanCommand = buildBambuNativeFanCommand(String(args.fan), Number(args.speed));
+              if (signedRequested() && !x2dTarget && fanCommand.fanIndex === 10) throw new Error("Right auxiliary fan control requires a selected X2D.");
+              const signedSpeed = x2dTarget ? fanCommand.speed : Math.round(Number(args.speed));
               result = {
                 ...await sendNativeCommand({
                   host,
                   serial: bambuSerial,
                   token: bambuToken,
-                  messageJson: fanCommand.messageJson,
+                  messageJson: signedRequested() ? JSON.stringify({ print: { command: "gcode_line", param: `M106 P${fanCommand.fanIndex} S${signedSpeed * 255 / 100}\n` } }) : fanCommand.messageJson,
                 }),
                 fan: fanCommand.fan,
                 fan_index: fanCommand.fanIndex,
                 requested_speed: fanCommand.requestedSpeed,
-                speed: fanCommand.speed,
+                speed: signedRequested() ? signedSpeed : fanCommand.speed,
               };
             } else {
               result = await this.bambu.setFanSpeed(
@@ -4366,6 +5100,13 @@ class BambuPrinterMCPServer {
               }
               if (!["on", "off", "flashing"].includes(mode)) {
                 throw new Error("Light mode must be one of: on, off, flashing.");
+              }
+              if (signedRequested()) {
+                const config = await resolveSignedControlConfiguration(process.env, host, bambuToken, bambuSerial);
+                if (!config) throw new Error("Signed control configuration is unavailable.");
+                await sendTypedLight(config, bambuSerial, light, mode, extra.signal);
+                result = {status: "success", message: "Typed light command acknowledged by the selected MQTT broker; check printer status for the outcome.", light, mode};
+                break;
               }
               result = await sendNativeCommand({
                 host,
@@ -4433,7 +5174,7 @@ class BambuPrinterMCPServer {
               if (action !== "start" && action !== "stop") {
                 throw new Error("AMS drying action must be one of: start, stop.");
               }
-              if ((!Number.isInteger(amsId) || (amsId < 0 || amsId > 3)) && amsId !== 128) {
+              if ((!Number.isInteger(amsId) || (amsId < 0 || amsId > 3)) && !(amsId === 128 && x2dTarget)) {
                 throw new Error("X2D ams_id must be 0 to 3, or 128 for AMS-HT.");
               }
               result = await sendNativeCommand({
@@ -4738,6 +5479,14 @@ class BambuPrinterMCPServer {
             }
             if (effectiveConnectionMode === "bambu_network") {
               result = await this.print3mfViaBambuNetwork(resolvedArgs, host, bambuSerial, bambuToken);
+              break;
+            }
+            if (effectiveConnectionMode === "signed_mqtt") {
+              result = await this.print3mfViaBambuNetwork({ ...resolvedArgs, connection_type: "lan", bambu_network_method: "start_local_print" }, host, bambuSerial, bambuToken, { signal: extra.signal, signed: true });
+              break;
+            }
+            if (effectiveConnectionMode === "signed_cloud") {
+              result = await this.print3mfViaBambuNetwork({ ...resolvedArgs, connection_type: "lan", bambu_network_method: "start_local_print" }, host, bambuSerial, bambuToken, { signal: extra.signal, cloud: true });
               break;
             }
             if (effectiveConnectionMode === "bambu_native") {
@@ -5232,6 +5981,9 @@ class BambuPrinterMCPServer {
           ? Object.fromEntries(Object.entries(result).filter(([key]) => key !== "base64")) : result;
         const text = typeof textResult === "string" ? textResult : JSON.stringify(textResult, null, 2);
 
+        // Compact status uses one unindented JSON text block for both structured-aware and text-only clients.
+        if (name === "get_printer_status" && args?.detail !== "full") return { content: [{ type: "text", text: JSON.stringify(result) }] };
+
         // A declared outputSchema obliges structuredContent whatever MCP_HTTP_JSON_RESPONSE says.
         if ((this.runtimeConfig.enableJsonResponse || OUTPUT_SCHEMA_TOOLS.has(name)) && typeof result === "object") {
           return {
@@ -5253,12 +6005,25 @@ class BambuPrinterMCPServer {
         const structured: StructuredToolError = {
           status: "error",
           retryable: false,
-          suggestion: refused
-            ? `Retrying unchanged repeats this refusal. Fix the reported cause (file, arguments, printer settings, or printer state) first. Error: ${message}`
-            : `Check parameters and try again. Error: ${message}`,
+          suggestion: error instanceof NativeOperationError
+            ? "Check the printer and current job before any retry. Do not automatically resend an uncertain native operation."
+            : error instanceof PrinterMqttConnectionError
+              ? "Check the printer's connection and selected route, then perform fresh safety checks before any deliberate new print. Do not automatically resend."
+            : error instanceof MediaTransferError
+              ? "Check the transfer failure and printer storage state before any deliberate new attempt. Do not automatically retry."
+            : error instanceof VerifiedUploadDispatchError
+              ? "Check printer status and the current job before any deliberate new print. Do not automatically resend."
+            : refused
+              ? `Retrying unchanged repeats this refusal. Fix the reported cause (file, arguments, printer settings, or printer state) first. Error: ${message}`
+              : `Check parameters and try again. Error: ${message}`,
           message,
           tool: name,
-          ...(error instanceof PrinterRefusal ? { code: error.code } : {}), ...(["print_3mf", "upload_gcode"].includes(name) ? { printOutcome: printOutcome(error) } : {}),
+          ...(error instanceof NativeOperationError ? { native_diagnostics: error.diagnostics } : {}),
+          ...(error instanceof VerifiedUploadDispatchError ? { verified_upload: error.upload } : {}),
+          ...(error instanceof MediaTransferError ? { transfer_diagnostics: { stage: error.stage, reason: error.reason, uploadMayExist: error.uploadMayExist } } : {}),
+          ...(error instanceof ReferenceDispatchUnknown ? { reference_receipt:error.receipt } : {}),
+          ...(error instanceof PrinterMqttConnectionError ? { connection_diagnostics: error.diagnostics, ...(error.safetyStage ? { safety_stage: error.safetyStage } : {}) } : {}),
+          ...(error instanceof PrinterRefusal ? { code: error.code } : error instanceof NativeOperationError && error.refusalCode ? { code: error.refusalCode } : {}), ...(["print_3mf", "upload_gcode", "account_reprint_cloud_task"].includes(name) ? { printOutcome: printOutcome(error) } : {}),
           // The slicer's own result.json; the message starts with its error_string and warnings.
           // A slicer failure always carries slicer_report: the plain sentence a person sees, the slicer's words for the log.
           // The report always says failed (a result.json that says success can still leave no output file).
@@ -5277,7 +6042,7 @@ class BambuPrinterMCPServer {
           isError: true,
         };
       }
-    })));
+    }))));
   }
 
   async startStdio() {
@@ -5288,62 +6053,51 @@ class BambuPrinterMCPServer {
   }
 
   async shutdown(exitCode = 0) {
+    if (exitCode !== 0) this.shutdownExitCode = exitCode;
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    const deadline = setTimeout(() => process.exit(this.shutdownExitCode), 5_000);
+    deadline.unref();
     try {
-      // Close camera sockets/processes first, waking any waiting frame requests.
-      this.bambu.cameraStreams.stopAll();
-      // Closing the MCP transport aborts its active requests before exit cleanup.
-      await this.server.close();
-      await this.fusion.close();
-      // The FULU host's container (BAMBU_NETWORK_BRIDGE_IMAGE) is removed with the server, not left running.
-      await this.bambuNetwork.stop();
-      this.httpRuntime?.httpServer.close();
-    } catch (error) {
-      console.error("[MCP Shutdown]", error);
+      for (const extension of this.extensions) extension.stop?.();
+      // Revoke client requests before cleaning up process-owned resources.
+      const protocol = await Promise.allSettled([this.server.close(), this.httpRuntime?.close()]);
+      if (protocol.some(result => result.status === "rejected")) {
+        for (const result of protocol) if (result.status === "rejected") console.error("[MCP Shutdown]", result.reason);
+        console.error("[MCP Shutdown] Active operations did not settle; shared backend cleanup was skipped and outcomes may be unknown.");
+        this.shutdownExitCode = 1;
+        return;
+      }
+      const resources = await Promise.allSettled([
+        Promise.resolve().then(() => accountManager.cancelInteractiveLogin()),
+        Promise.resolve().then(() => this.bambu.cameraStreams.stopAll()),
+        this.bambu.disconnectAll(), this.fusion.close(), this.bambuNetwork.stop(),
+      ]);
+      for (const result of [...protocol, ...resources]) if (result.status === "rejected") console.error("[MCP Shutdown]", result.reason);
     } finally {
-      process.exit(exitCode);
+      clearTimeout(deadline);
+      process.exit(this.shutdownExitCode);
     }
   }
 
   async startHttp() {
-    const { httpHost, httpPort, httpPath, statefulSession, enableJsonResponse, allowedOrigins } =
+    const { httpHost, httpPort, httpPath, enableJsonResponse, allowedOrigins } =
       this.runtimeConfig;
 
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: statefulSession ? () => randomUUID() : undefined,
-      enableJsonResponse,
-    });
-
-    await this.server.connect(transport);
-
-    const httpServer = createHttpServer(
-      async (req: IncomingMessage, res: ServerResponse) => {
-        const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-        if (url.pathname !== httpPath) {
-          res.writeHead(404);
-          res.end("Not found");
-          return;
-        }
-
-        if (allowedOrigins.size > 0) {
-          const origin = req.headers.origin ?? "";
-          if (origin && !allowedOrigins.has(origin)) {
-            res.writeHead(403);
-            res.end("Forbidden");
-            return;
-          }
-        }
-
-        await transport.handleRequest(req, res);
-      }
-    );
-
-    httpServer.listen(httpPort, httpHost, () => {
-      console.error(`Bambu Printer MCP server running on http://${httpHost}:${httpPort}${httpPath}`);
-    });
-
-    this.httpRuntime = { transport, httpServer };
+    this.httpRuntime = new HttpRequests({
+      host: httpHost, port: httpPort, path: httpPath, enableJsonResponse, allowedOrigins,
+      allowedHosts: parseCsvEnv(process.env.MCP_HTTP_ALLOWED_HOSTS), bearerToken: httpBearerToken(),
+      // MCP_HTTP_PLATFORM_AUTH=1: a platform in front signs callers in and sends X-Auth-User.
+      platformAuth: process.env.MCP_HTTP_PLATFORM_AUTH === "1",
+      platformUsers: new Set([...parseCsvEnv(process.env.MCP_HTTP_PLATFORM_USERS)].map(user => user.toLowerCase())),
+      serverInfo: SERVER_INFO,
+      onUnsettled: () => { console.error("[MCP Shutdown] An operation did not settle after cancellation; outcomes may be unknown. Forcing shutdown."); void this.shutdown(1); },
+      instructions: this.instructions,
+    }, () => this.createProtocolServer());
+    await this.httpRuntime.listen();
+    const address = this.httpRuntime.httpServer.address();
+    const port = address && typeof address !== "string" ? address.port : httpPort;
+    console.error(`Bambu Printer MCP server running on http://${httpHost}:${port}${httpPath}`);
   }
 
   async run() {
@@ -5352,10 +6106,14 @@ class BambuPrinterMCPServer {
     } else {
       await this.startStdio();
     }
+    for (const extension of this.extensions) extension.start?.();
   }
 }
 
-const server = new BambuPrinterMCPServer();
-process.once("SIGINT", () => { void server.shutdown(130); });
-process.once("SIGTERM", () => { void server.shutdown(143); });
-server.run().catch(console.error);
+// Importing the owner for local protocol tests does not start a second service.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = new BambuPrinterMCPServer();
+  process.once("SIGINT", () => { void server.shutdown(130); });
+  process.once("SIGTERM", () => { void server.shutdown(143); });
+  server.run().catch(error => { console.error("[MCP Startup]", error instanceof Error ? error.message : "Startup failed"); void server.shutdown(1); });
+}

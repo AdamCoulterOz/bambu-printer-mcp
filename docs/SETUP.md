@@ -4,6 +4,20 @@
 
 The README provides the copy-and-paste setup request. Use this reference for exact environment variables, manual installation, LAN settings, and troubleshooting. Preserve the user's existing MCP configuration and use the current harness's supported configuration format.
 
+After the server is installed and configured in your MCP client, its initialize instructions point to `get_agent_guide` and `bambu://workflow/index`, which links focused task guides for setup, optional account login and signed controls, status, cameras, design, slicing, dispatch, and controls. `get_agent_guide` returns the same text for clients without resource support; omit its topic for the index. The `bambu://workflow/printing` resource describes the printing sequence. Discover current tool schemas for arguments and model-specific limits. The `get_agent_readiness` tool reports local configuration and known capabilities without sending anything to a printer. Its named blockers and next actions describe missing or unknown defaults; per-call settings may satisfy them. It does not verify printer state or authorize a print. Use `counterpart_setup_fields` for configuration fields, `counterpart_self_check` for installation checks, and the existing status, inspection and print tools for their respective evidence. This MCP guidance cannot install or configure the client connection that is needed to access it.
+
+The optional `account_login` tool starts a short-lived loopback browser flow for the `global` or `china` region. Open the returned URL on the server host, or forward the same port through SSH for a remote server; do not expose it publicly. Enter passwords and verification codes only in the browser. `account_status` reports cached state, not live authentication; `account_list_printers` contacts Bambu and lists bound printer names, models and serials. `account_cancel_login` closes a pending flow, and `account_logout` removes the local session without revoking it remotely.
+
+For signed cloud MQTT, `BAMBU_SIGNED_CLOUD_AUTH=account` opts into the account session. A complete explicitly configured broker, username and token take precedence; partial explicit credentials fail and are never combined with the account session. The server verifies the selected printer is bound to the account before using its session. This account login is separate from the application PEM signing bundle and from native helper or FULU sessions; signing does not upload a file.
+
+Choose the route before changing printer modes. Preserve the person’s existing cloud and Bambu Handy preference; enabling LAN Only disconnects cloud access. Legacy unsigned LAN, opt-in signed local/cloud and native routes have different model- and firmware-specific prerequisites. Do not assume signed or native support works on every device.
+
+Signed MQTT controls are optional and separate from file transfer. Read `get_agent_guide` with topic `signing` for prerequisites, trust boundaries, configuration and recovery; the signing guide also lists the optional setting names without their values. Enable with `BAMBU_SIGNED_CONTROLS=true` and select `BAMBU_SIGNED_WRITE_TRANSPORT=local` or `cloud`. Supply absolute `BAMBU_SIGNING_DIR`, `BAMBU_SIGNING_DEVICE_CA_FILE` and `BAMBU_SIGNING_STATE_DIR`. The signing directory needs the operator-provided `slicer_key.pem`, `slicer_cert.pem` and `slicer_crl.pem`: keep the private key private, provide the full certificate chain and a fresh CRL. The fixed application CA pin, device attestation CA, and optional local broker TLS CA are distinct trust boundaries. OpenSSL 3 and a POSIX C compiler are required.
+
+Initialize the private state directory with `bambu-printer-mcp-signing-setup <absolute-private-state-directory>`. For a missing helper, `bambu-printer-mcp-signing-setup --repair <existing-private-state-directory>` rebuilds it without resetting the counter. Preserve counter state: coordination covers only processes sharing that directory, not other hosts or applications. Optional local broker trust uses `BAMBU_SIGNED_LOCAL_TLS_CA_FILE` and `BAMBU_SIGNED_LOCAL_TLS_SERVERNAME`. Cloud uses `BAMBU_SIGNED_CLOUD_BROKER`, `BAMBU_SIGNED_CLOUD_USERNAME` and `BAMBU_SIGNED_CLOUD_TOKEN` together, or the account option above; never mix partial explicit credentials with an account session. See `.env.example` for the names. Missing prerequisites block the signed route; there is no automatic plaintext fallback or replay. Successful configuration does not prove a live session or physical printing.
+
+For X2D, native printing stores jobs on a ready SD card or USB stick, otherwise internal eMMC. Signed MQTT controls are separate: signing does not upload a file. Local helper or plug-in availability alone does not establish ABI compatibility, a session, device acceptance, or physical printing.
+
 ## Installation
 
 ### Prerequisites
@@ -48,6 +62,28 @@ npm link
 
 ---
 
+## Shared private HTTP service
+
+Run one supervised server process with `MCP_TRANSPORT=streamable-http`, a loopback `MCP_HTTP_HOST`, and `MCP_HTTP_BEARER_TOKEN_FILE` pointing to an owner-only regular file containing a nonempty token without whitespace. Configure this process and client connections outside MCP; preserve existing client settings. The server reads the token at startup. The alternative `MCP_HTTP_BEARER_TOKEN` is an environment value: configure only one source. Never put tokens in source files or chat.
+
+HTTP uses transient per-request protocol contexts over one shared backend, with no idle per-client session pool. Modern and legacy clients use their respective HTTP paths; legacy clients hold signed compatibility metadata that becomes invalid when the service restarts. `GET` and `DELETE` return 405 (`Allow: POST, OPTIONS`); DELETE does not revoke that metadata. Elicitation and cancellation remain bound to the originating operation; client cleanup does not close the shared backend. Active operations and request bodies are bounded. Omit `MCP_HTTP_STATEFUL` or set it to `false`; explicit `true` and invalid boolean values fail startup. Remove or change an existing `true` setting when migrating.
+
+Prefer loopback for a private deployment. Non-loopback requires a bearer token. An explicit `MCP_HTTP_ALLOWED_HOSTS` list is recommended for every non-loopback deployment and required for hostname or wildcard binds; a literal IP bind without one enforces its exact Host. Configure allowed browser origins with `MCP_HTTP_ALLOWED_ORIGINS` when needed. The server itself is HTTP, not TLS: any non-loopback deployment also needs separately protected TLS transport. A successful connection does not verify printer operations.
+
+For direct HTTP clients, the current Codex CLI accepts `codex mcp add <name> --url <url> --bearer-token-env-var <variable-name>`; provide the token privately to the Codex process via that environment variable. Claude Code accepts `claude mcp add --transport http <name> <url> --header <authorization-header>`; its configured header contains a secret, so protect that client configuration. These are client configuration operations and do not start another backend.
+
+For a stdio-only client such as Claude Desktop, configure its stdio command as `bambu-printer-mcp-http-client`, with `BAMBU_MCP_HTTP_URL` and `BAMBU_MCP_HTTP_TOKEN_FILE` pointing to the service and an owner-only token file. The adapter is a protocol relay, not another printer server; it supports HTTPS or loopback HTTP, has no OAuth flow and never automatically replays tool calls. After confirmed expired compatibility metadata, it may reinitialize and retry safe discovery or ping. On stdin EOF it closes its own connection; the stateless service does not revoke metadata via DELETE. An interrupted request can have an unknown outcome; check state before retrying. The server and client adapter must be available to their respective processes; no service manager is installed automatically.
+
+### Container deployment
+
+`Dockerfile` builds a Node 24 Debian image with the patched dependency and one unprivileged server process. `compose.example.yaml` is a starting point for a single instance behind a separately managed reverse proxy. It publishes the backend only on the container host's loopback; the proxy must be able to reach that address, provide TLS, enforce the intended client authentication, and forward the exact configured Host. The server still requires its own private bearer token: if the proxy authenticates OAuth clients, it must replace their Authorization header with the backend token after authentication. The server itself does not validate OAuth tokens or implement OAuth discovery. Configure allowed browser origins explicitly if required; requests without Origin remain supported.
+
+Set `BAMBU_CONFIG_FILE`, `BAMBU_STATE_DIR`, `BAMBU_SECRETS_DIR`, and `BAMBU_UPSTREAM_HOST` in the deployment environment before running `docker compose -f compose.example.yaml up --build -d`. The config file contains ordinary server settings and must not set a second bearer token source. Store the backend token as `http-token` in the secrets directory, with no whitespace, owned by container UID 1000 and mode 0600. Mount signing keys, certificates, CRLs and device/storage trust files there read-only and reference their absolute `/run/bambu-secrets/...` paths in the config. Keep this file and the private directories outside the build context, and protect credentials in the config from other users. Configure only settings needed for the selected route.
+
+The persistent home directory must be private, writable and owned by UID 1000. It holds account and default resume/job state. Put `BAMBU_SIGNING_STATE_DIR` in a private persistent subdirectory there; the filesystem must permit executing its counter helper. Back up and preserve the existing counter before migration, stop the old backend before bringing up the new one, and do not run two independent copies against the same printer. A helper compiled on macOS cannot run on Linux: after copying the existing counter state, run the documented signing setup `--repair` in the Linux container as its unprivileged user to rebuild the helper without resetting the counter. Verify ownership and permissions on the transferred files. Counter coordination does not cover other applications or hosts. Account login uses a loopback browser on the server and needs a separately planned secure local access method in a container; a copied session does not prove live authentication.
+
+The image includes OpenSSL 3 and a C compiler for supported signing setup and repair. It does not include a slicer, slicer profile tree, Blender, Bambu Connect, vendor native SDK, or FULU plug-in. Mac application paths and native helper binaries do not migrate to Linux. For slicing, provide a compatible Linux slicer and its matching profiles through appropriately configured mounts, or configure the supported remote slicer and matching profile mirror; validate that setup separately. The signed project route does not require the macOS native helper. Container startup or metadata discovery does not prove authentication to Bambu, printer operation, or a physical print.
+
 ## Configuration
 
 Create a `.env` file in the directory where you run the server, or pass environment variables directly in your MCP client config. All printer connection variables can also be passed as tool arguments on a per-call basis, which is useful when working with multiple printers.
@@ -83,7 +119,7 @@ MCP_TRANSPORT=stdio               # Options: stdio (default), streamable-http
 MCP_HTTP_HOST=127.0.0.1
 MCP_HTTP_PORT=3000
 MCP_HTTP_PATH=/mcp
-MCP_HTTP_STATEFUL=true
+MCP_HTTP_STATEFUL=false
 MCP_HTTP_JSON_RESPONSE=true
 MCP_HTTP_ALLOWED_ORIGINS=http://localhost
 
@@ -144,9 +180,18 @@ FUSION_MCP_PORT=9877
 | `MCP_HTTP_HOST` | `127.0.0.1` | No | HTTP bind address (HTTP transport only) |
 | `MCP_HTTP_PORT` | `3000` | No | HTTP port (HTTP transport only) |
 | `MCP_HTTP_PATH` | `/mcp` | No | HTTP endpoint path (HTTP transport only) |
-| `MCP_HTTP_STATEFUL` | `true` | No | Enable stateful HTTP sessions |
-| `MCP_HTTP_JSON_RESPONSE` | `true` | No | Return structured JSON alongside text responses |
-| `MCP_HTTP_ALLOWED_ORIGINS` | | No | Comma-separated list of allowed CORS origins |
+| `MCP_HTTP_STATEFUL` | `false` | No | Omit or set false; true and invalid booleans fail startup |
+| `MCP_HTTP_JSON_RESPONSE` | `true` | No | Prefer JSON for initialization and discovery; interactive calls can use SSE |
+| `MCP_HTTP_ALLOWED_ORIGINS` | | No | Comma-separated allowed browser Origin values; requests without Origin are allowed |
+| `MCP_HTTP_ALLOWED_HOSTS` | | No | Comma-separated exact HTTP Host headers, including port; configure explicitly for non-loopback deployments |
+| `MCP_HTTP_PLATFORM_AUTH` | | No | `1` when a signing-in platform fronts the server and sends `X-Auth-User`; replaces the bearer token and makes the Host allowlist optional. Only for servers that nothing but the platform can reach |
+| `LABAPP_URL`, `LABAPP_TOKEN` | | No | Set by Home Lab's lab-app. HTTPS uploads then use lab-app's `model` upload (callback `POST /hooks/model`) instead of `BAMBU_ARTIFACT_UPLOAD_BASE_URL` |
+| `BAMBU_UPLOAD_INCOMING_DIR` | | lab-app uploads | The `folder` of the app's lab-app `model` upload, e.g. `/data/incoming`. Callbacks naming a file anywhere else are refused |
+| `MCP_HTTP_PLATFORM_USERS` | | No | Comma-separated `X-Auth-User` values admitted under platform sign-in; any signed-in user when unset |
+| `MCP_HTTP_BEARER_TOKEN_FILE` | | No | Private owner-only token file; read once at startup. Set only one token source |
+| `MCP_HTTP_BEARER_TOKEN` | | No | Alternative bearer token environment value; prefer the private file and never set both |
+| `BAMBU_MCP_HTTP_URL` | `http://127.0.0.1:3000/mcp` | No | URL for the stdio-to-HTTP client adapter; HTTPS or loopback HTTP only |
+| `BAMBU_MCP_HTTP_TOKEN_FILE` | | Adapter | Owner-only token file required by the stdio-to-HTTP client adapter |
 | `BLENDER_MCP_COMMAND` | | No | Trusted executable for a standard stdio Blender MCP server, e.g. full path to `uvx` |
 | `BLENDER_MCP_ARGS` | `[]` | No | JSON array of server arguments, e.g. `["blender-mcp"]`; no shell parsing |
 | `BLENDER_MCP_TIMEOUT_MS` | `120000` | No | Connection/discovery/call deadline, 100–300000 ms; interrupted edits are never retried automatically |
@@ -228,9 +273,9 @@ Use the harness's built-in code mode or equivalent when available. Otherwise, su
 
 ## Enabling Developer Mode for direct LAN
 
-The default `lan_mqtt_ftps` path connects to the printer locally. Enable **LAN Only Mode** and, on firmware with authorization controls, **Developer Mode** to allow third-party commands. Older firmware may expose the LAN interfaces without a separate Developer Mode toggle. Follow the model-specific [LAN setup](https://wiki.bambulab.com/en/knowledge-sharing/enable-lan-mode) and [Developer Mode instructions](https://wiki.bambulab.com/en/knowledge-sharing/enable-developer-mode); firmware and menu names vary.
+For the legacy unsigned `lan_mqtt_ftps` path, the following steps describe LAN Only and, where offered, Developer Mode setup. Choose that route with the person before changing modes: LAN Only disconnects cloud and Handy. Signed local/cloud and native routes have separate prerequisites and should not automatically trigger these steps. Older firmware may expose the LAN interfaces without a separate Developer Mode toggle. Follow the model-specific [LAN setup](https://wiki.bambulab.com/en/knowledge-sharing/enable-lan-mode) and [Developer Mode instructions](https://wiki.bambulab.com/en/knowledge-sharing/enable-developer-mode); firmware and menu names vary.
 
-Bambu describes Developer Mode as the route for custom local integrations in its [third-party integration update](https://blog.bambulab.com/updates-and-third-party-integration-with-bambu-connect/). A Bambu Cloud login is not a credential required by this MCP's direct LAN path. The optional [FULU cloud bridge](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#cloud-authentication) has separate authentication requirements.
+Bambu describes Developer Mode as the route for custom local integrations in its [third-party integration update](https://blog.bambulab.com/updates-and-third-party-integration-with-bambu-connect/). A Bambu Cloud login is not required for the legacy direct LAN path. The optional [FULU cloud bridge](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#cloud-authentication) has separate authentication requirements.
 
 H2-series status may arrive through `push_status` without answering the legacy `get_version` handshake. This fork accepts the live status stream; receiving status alone does not confirm permission to start a print.
 
@@ -244,13 +289,13 @@ On the printer's touchscreen, go to **Settings**, then select the **Network** (W
 
 ### Step 2: Enable LAN Only Mode
 
-Toggle **LAN Only Mode** to **ON**. This enables direct local network communication protocols (MQTT on port 8883 and FTPS on port 990) that this server requires.
+For the chosen legacy unsigned LAN workflow, toggle **LAN Only Mode** to **ON** when the model and firmware require it. That workflow uses local MQTT on port 8883 and FTPS on port 990; other routes have different requirements.
 
 **Important:** Enabling LAN Only Mode disconnects the printer from Bambu Lab's cloud services. The Bambu Handy mobile app will stop working while this mode is active. Bambu Studio and OrcaSlicer can still connect over LAN.
 
 ### Step 3: Enable Developer Mode
 
-On firmware that provides it, a **Developer Mode** option appears in the LAN settings. Toggle it **ON**. This allows third-party clients (like this MCP server) to authenticate and send commands over MQTT.
+On firmware that provides it, a **Developer Mode** option appears in the LAN settings. Toggle it **ON**. For the legacy unsigned LAN workflow, this permits supported third-party MQTT commands on firmware requiring it.
 
 ### Step 4: Note the Access Code
 
@@ -296,8 +341,7 @@ The access token is the **Access Code** shown on the printer's network settings 
 **X1 Series (X1C, X1E):**
 1. On the printer touchscreen, go to Settings.
 2. Select Network.
-3. Enable LAN Only Mode and Developer Mode if not already on.
-4. The Access Code appears on this screen.
+3. Find the Access Code on this screen. If it is unavailable, consult the model and firmware instructions; change LAN or Developer Mode only for the chosen route and with the person’s agreement.
 
 **A1 and A1 Mini:**
 1. Open the Bambu Handy app on your phone.
@@ -305,7 +349,7 @@ The access token is the **Access Code** shown on the printer's network settings 
 3. Navigate to Settings > Network.
 4. The Access Code is shown here.
 
-**"The printer rejected the print command (HMS 0500-0500-0001-0007)":** Bambu firmware 01.08.05 and later only accept third-party LAN control with LAN Only Mode and Developer Mode on (Settings > WLAN on the printer). LAN Only Mode turns off cloud and Bambu Handy remote access while it is on. Otherwise start the uploaded file from Bambu Studio or the printer's screen, or print through the [FULU bridge's LAN mode](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#print-through-the-bridge), which signs the command through Bambu's networking plug-in as Bambu Studio does; it printed on a P1S with Developer Mode off. The rejection stays as a fatal HMS entry that blocks later prints until you clear it with `clear_hms_errors` or dismiss it on the printer.
+**"The printer rejected the print command (HMS 0500-0500-0001-0007)":** Some firmware rejects legacy unsigned LAN commands unless the applicable LAN Only and Developer Mode settings are enabled (Settings > WLAN on the printer). Requirements vary by model, firmware and route; this does not establish a requirement for every signed or native path. LAN Only Mode turns off cloud and Bambu Handy remote access while it is on. Otherwise start the uploaded file from Bambu Studio or the printer's screen, or print through the [FULU bridge's LAN mode](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#print-through-the-bridge), which signs the command through Bambu's networking plug-in as Bambu Studio does; it printed on a P1S with Developer Mode off. The rejection stays as a fatal HMS entry that blocks later prints until you clear it with `clear_hms_errors` or dismiss it on the printer.
 
 **"Printer nozzle 0 type is unknown or does not match the job":** the file was sliced for a different nozzle material than the printer reports (a stock P1S preset assumes stainless steel). Slice again with `nozzle_type` or set `BAMBU_NOZZLE_TYPE`.
 
