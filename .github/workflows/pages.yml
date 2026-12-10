@@ -55,13 +55,15 @@ jobs:
       - run: npm run build
 
       - name: Upload site artifact
-        if: github.ref == 'refs/heads/main'
+        if: github.repository == 'DMontgomery40/bambu-printer-mcp' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/dist
 
+  # Only the project's own repository has a Pages site; forks build the site
+  # (which checks it) but have nowhere to deploy it.
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'DMontgomery40/bambu-printer-mcp' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:

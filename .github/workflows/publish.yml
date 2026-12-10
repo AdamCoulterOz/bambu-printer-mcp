@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   publish:
+    # Only the project's own repository publishes the npm package, from main.
+    # A fork's main would otherwise try to publish the same package name.
+    if: github.repository == 'DMontgomery40/bambu-printer-mcp' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
