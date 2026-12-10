@@ -23,6 +23,11 @@ export interface PrinterStateRequirements {
     verifyMaterials?: boolean;
     /** Zero-based firmware nozzle indices corresponding positionally to nozzleDiameters. */
     usedNozzleIndices?: number[];
+    /**
+     * The firmware nozzles an inspected plate prints with, when nozzleDiameters (and nozzle types and flows) list every
+     * nozzle in firmware order. Only these are checked: a nozzle the plate never prints with may hold any hotend.
+     */
+    printedNozzleIndices?: number[];
     nozzleTypes?: string[];
     nozzleFlows?: string[];
 }
@@ -100,8 +105,7 @@ export declare function hiddenHmsKeys(raw: unknown, serial: string, model: strin
  */
 export declare const PAUSE_NOTICE = 50364435;
 export declare function isPauseNotice(raw: Record<string, any>, requireIdle: boolean): boolean;
-/** Verifies reported configuration, not a physical nozzle/spool inspection. */
-export declare function validatePrinterState(status: any, requirements: PrinterStateRequirements): ValidatedPrinterState;
+export declare function validatePrinterState(status: any, given: PrinterStateRequirements): ValidatedPrinterState;
 /** Manual M104 cannot remap filament slots. Validate the material already at the nozzle. */
 export declare function manualHeatingRequirements(status: any, model: string, nozzleDiameter: number, material: string): PrinterStateRequirements;
 export type ExternalStorageState = "none" | "normal" | "abnormal" | "readonly";

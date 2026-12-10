@@ -437,15 +437,18 @@ export async function inspectPrintFile(filePath, options) {
         if (!physicalExtruderMap)
             fail('selected mixed-nozzle X2D plate metadata lacks a physical extruder map');
         if (plateNozzleDiameters?.length === 1) {
-            // Plater.cpp stores get_tool_ordering().first_extruder() as the scalar
-            // plate diameter's logical array index. A scalar is sound only when the
-            // selected plate names exactly one filament/logical extruder; membership
-            // in a multi-filament selection would not prove which one prints first.
-            if (!filamentMap || !selectedFilamentIds || selectedFilamentIds.length !== 1 ||
-                typeof plate.first_extruder !== 'number' || !Number.isInteger(plate.first_extruder) ||
-                plate.first_extruder < 0 || plate.first_extruder >= nozzleDiameters.length ||
-                filamentMap[selectedFilamentIds[0]] - 1 !== plate.first_extruder ||
-                Math.abs(plateNozzleDiameters[0] - nozzleDiameters[plate.first_extruder]) > 1e-6)
+            // Plater.cpp (generate_first_layer_bbox) stores get_tool_ordering().first_extruder(),
+            // the first filament the plate prints (0-based), and writes the scalar plate
+            // diameter as nozzle_diameter.get_at(first_extruder): ConfigOptionVector::get_at
+            // reads the first entry for an index past the end. The scalar says nothing about
+            // the other nozzle, so it is only checked for being that value; the per-nozzle
+            // diameters come from the selected headers and the physical map below. The
+            // filament map and the plate's own filament list are still required: they bind
+            // each printed filament to its nozzle.
+            const first = plate.first_extruder;
+            if (!filamentMap || !selectedFilamentIds || new Set(selectedFilamentIds).size !== selectedFilamentIds.length ||
+                typeof first !== 'number' || !Number.isInteger(first) || !selectedFilamentIds.includes(first) ||
+                Math.abs(plateNozzleDiameters[0] - nozzleDiameters[first < nozzleDiameters.length ? first : 0]) > 1e-6)
                 fail('selected mixed-nozzle X2D plate metadata cannot establish its first logical extruder');
         }
         else if (plateNozzleDiameters &&
@@ -453,6 +456,18 @@ export async function inspectPrintFile(filePath, options) {
                 plateNozzleDiameters.some((diameter, index) => Math.abs(diameter - nozzleDiameters[index]) > 1e-6))) {
             fail('selected plate nozzle diameter metadata contradicts the sliced project nozzles');
         }
+    }
+    else if (plateNozzleDiameters &&
+        (plateNozzleDiameters.length === 1 ? nozzleDiameters.some(diameter => Math.abs(diameter - plateNozzleDiameters[0]) > 1e-6) :
+            plateNozzleDiameters.length !== nozzleDiameters.length || plateNozzleDiameters.some((diameter, index) => Math.abs(diameter - nozzleDiameters[index]) > 1e-6))) {
+        fail('selected plate nozzle diameter metadata contradicts the sliced project nozzles');
+    }
+    // An X2D plate's nozzle lists are in logical slicer order. With the selected
+    // physical map they are given in firmware order, so each entry lines up with the
+    // printer's nozzle of that number and with filamentNozzleIndices: needed for a
+    // mixed pair, and for nozzles of one size whose material or flow differ.
+    const firmwareOrdered = model === 'x2d' && nozzleDiameters.length === 2 && !!physicalExtruderMap;
+    if (firmwareOrdered) {
         const firmwarePhysicalMap = physicalExtruderMap;
         const firmwareOrder = (values) => {
             if (values === undefined)
@@ -465,11 +480,6 @@ export async function inspectPrintFile(filePath, options) {
         inspectedNozzleDiameters = firmwareOrder(nozzleDiameters);
         inspectedNozzleFlows = firmwareOrder(nozzleFlows);
         inspectedNozzleTypes = firmwareOrder(nozzleTypes);
-    }
-    else if (plateNozzleDiameters &&
-        (plateNozzleDiameters.length === 1 ? nozzleDiameters.some(diameter => Math.abs(diameter - plateNozzleDiameters[0]) > 1e-6) :
-            plateNozzleDiameters.length !== nozzleDiameters.length || plateNozzleDiameters.some((diameter, index) => Math.abs(diameter - nozzleDiameters[index]) > 1e-6))) {
-        fail('selected plate nozzle diameter metadata contradicts the sliced project nozzles');
     }
     if (options.nozzleDiameters && (options.nozzleDiameters.length === 1 ? !inspectedNozzleDiameters.every(value => value === options.nozzleDiameters[0]) : JSON.stringify(options.nozzleDiameters) !== JSON.stringify(inspectedNozzleDiameters)))
         return fail('file nozzle diameters contradict the requested nozzle diameters');
@@ -859,5 +869,9 @@ export async function inspectPrintFile(filePath, options) {
         return fail('selected G-code contains no printable commands');
     if (!used.size)
         materials.forEach((_, index) => used.add(index));
-    return { model, nozzleDiameters: inspectedNozzleDiameters, materials, usedFilamentPositions: [...used].sort((a, b) => a - b), plateInternalPath, sha256, maxNozzleTemperature, maxBedTemperature, maxChamberTemperature, bedType, selectsAms, nozzleTypes: inspectedNozzleTypes, nozzleFlows: inspectedNozzleFlows, filamentNozzleIndices, ...(Array.isArray(project.filament_type) ? { projectFilaments: projectFilaments(project) } : {}) };
+    // The firmware nozzles this plate prints with: those of the filaments it uses. Given only
+    // when the nozzle lists are in firmware order and every used filament is bound to a nozzle.
+    const printedNozzleIndices = firmwareOrdered && filamentNozzleIndices && used.size && [...used].every(position => Number.isInteger(filamentNozzleIndices[position]))
+        ? [...new Set([...used].map(position => filamentNozzleIndices[position]))].sort((a, b) => a - b) : undefined;
+    return { model, nozzleDiameters: inspectedNozzleDiameters, ...(printedNozzleIndices ? { printedNozzleIndices } : {}), materials, usedFilamentPositions: [...used].sort((a, b) => a - b), plateInternalPath, sha256, maxNozzleTemperature, maxBedTemperature, maxChamberTemperature, bedType, selectsAms, nozzleTypes: inspectedNozzleTypes, nozzleFlows: inspectedNozzleFlows, filamentNozzleIndices, ...(Array.isArray(project.filament_type) ? { projectFilaments: projectFilaments(project) } : {}) };
 }

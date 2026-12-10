@@ -411,7 +411,23 @@ function mappedTray(raw, index) {
     return tray;
 }
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
-export function validatePrinterState(status, requirements) {
+/** Requirements narrowed to the nozzles the plate prints with, when an inspection says which they are. */
+function printedNozzleRequirements(requirements) {
+    const printed = requirements.printedNozzleIndices, count = requirements.nozzleDiameters.length;
+    if (requirements.usedNozzleIndices || !printed?.length || count < 2 || printed.length >= count)
+        return requirements;
+    if (new Set(printed).size !== printed.length || printed.some(index => !Number.isInteger(index) || index < 0 || index >= count))
+        return requirements;
+    const lists = [requirements.nozzleTypes, requirements.nozzleFlows];
+    if (lists.some(values => values !== undefined && values.length !== count))
+        return requirements;
+    const pick = (values) => values === undefined ? undefined : printed.map(index => values[index]);
+    return { ...requirements, usedNozzleIndices: [...printed], nozzleDiameters: pick(requirements.nozzleDiameters),
+        ...(requirements.nozzleTypes ? { nozzleTypes: pick(requirements.nozzleTypes) } : {}),
+        ...(requirements.nozzleFlows ? { nozzleFlows: pick(requirements.nozzleFlows) } : {}) };
+}
+export function validatePrinterState(status, given) {
+    const requirements = printedNozzleRequirements(given);
     if (status?.connected !== true)
         throw new Error("A connected printer is required for safety validation.");
     const observation = status.observation;
