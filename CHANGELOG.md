@@ -92,6 +92,275 @@
 Synthetic, mocked and local MCP protocol coverage is supplemented by one authorized private X2D signed-cloud part-fan trial: fresh raw telemetry changed after an acknowledged 20% request and returned to zero after an acknowledged restoration. Raw values do not establish RPM or rotation. This does not qualify other controls, models or firmware, account login, native upload or printing, heating, motion or physical printing; an upstream PR remains subject to the four-client audit.
 
 A separate Linux backend trial observed fresh matching X2D identity, FINISH, zero print error and no HMS entries. A signed 20% part-fan request returned a receipt and raw telemetry changed from 0 to 3/2. The first restoration outcome was uncertain; after a fresh same-job guard, a new 0% request returned a receipt and delayed fresh telemetry reported 0. Raw values do not establish RPM or rotation; this trial did not exercise printing, heating or motion.
+## [1.1.123] – 2026-12-16
+
+- Detect Bambu Authorization Control from `raw.fun` bit 29 (`0x20000000`, `MQTT_SIGNATURE_REQUIRED`), surface `mqttSignatureRequired` on `get_printer_status` when `raw.fun` is present, and emit an optional `printAdvisory` (`code: "authorization-control-active"`) on `counterpart_print_progress` when the active route requires unsigned local commands (macOS `bambu_native` or direct `lan_mqtt_ftps`). Kept separate from `problems[]` so idle status checks never trigger live print-failure alerts, and omitted when Developer Mode is enabled (`fun` bit 29 clear), on `bambu_network` / `bambu_connect` / Linux `bambu_native`, on status-only printers, or when `raw.fun` is absent.
+- Normalize case on model names inside `resolveConnection` and `counterpart_print_route` so uppercase display names (such as `"X2D"` inferred from a serial prefix) resolve the X2D native route consistently.
+- Thanks to [@fishfisher](https://github.com/fishfisher) for supplying the live cloud-connected X2D firmware `01.03.00.00` status sample (`raw.fun`, `fun2`, `cfg`, `home_flag`) in [scan-to-make#904](https://github.com/DMontgomery40/scan-to-make/issues/904) confirming `raw.fun` bit 29 against the LAN Only + Developer Mode X2D baseline.
+- Validation uses offline unit and schema-validated MCP regressions against both live X2D `raw.fun` samples; no physical print was run.
+
+## [1.1.122] – 2026-12-16
+
+- Report `BAMBU_NETWORK_SIGNED_ERROR` (`-26`) from Bambu's networking plug-in on native print, upload, and control calls (and FULU bridge prints) as a structured `printer-command-rejected` refusal (`printOutcome: "rejected"`) with an actionable message instead of an uncertain dispatch failure. On macOS, `libbambu_networking.dylib` rejects a locally built helper when the printer requires signed commands (Bambu Cloud / Handy enabled with LAN Only and Developer Mode off), so clients such as Counterpart now show the real cause and options (LAN Only + Developer Mode, or handing off to Bambu Studio / Bambu Connect) instead of marking the job uncertain.
+- Report `type: "lan"` instead of the unused `bambu_network` `"cloud"` fallback on `bambu_native`, `lan_mqtt_ftps`, and `bambu_connect` connections in `counterpart_print_route`, and note the macOS LAN Only + Developer Mode requirement on the native local route.
+- Document the macOS `bambu_native` signature requirement in `README.md`. Thanks to [@fishfisher](https://github.com/fishfisher) for reporting the cloud-connected X2D macOS `native_print result=-26` reproduction and tracing `-26` to `BAMBU_NETWORK_SIGNED_ERROR` in [scan-to-make#904](https://github.com/DMontgomery40/scan-to-make/issues/904).
+- Validation uses offline unit and stdio MCP regressions with mocked native helpers and Bambu Studio v02.09.02.65 header/plug-in references; no physical X2D print was run.
+
+## [1.1.121] – 2026-12-15
+
+- Add Bambu Lab H3C setup, slicing, camera, progress and checked LAN printing for a direct AMS-3H. Map trays 28–36 to calibrated docks using the selected plate and fresh printer reports. Keep P3C status-only.
+- Show H3C nozzle usage, exchange counts and AMS-3H environmental readings by zone. Add checked local slot edits, RFID rereads and timed drying for unit 32. Let dryer stop bypass queued operations and cancel pending starts. Report matching firmware refusals and check the heater state and timer before confirming a command.
+- Pin the FTPS data target for an explicitly configured loopback relay. Retry a local FFmpeg option error on builds that reject `tls_verify` for RTSPS.
+
+Contributor hardware check on H3C firmware 01.01.03.00 with Bambu Studio 2.9.2.63: a 14-layer PLA Basic print finishes using 0.4 mm Standard hotends, switching from white on tray 36 to black on tray 28 at layer 11, and a short 45 °C AMS-3H drying test with PLA Wood and PLA Matte confirms heating from 37.0 to 39.2 °C, remote stop, and cooling to 38.7 °C. Maintainer validation uses offline fixtures and mocked transports without a physical H3C. RFID and slot writes, pause/resume/cancel, mixed diameters or flow types, TPU285, external spools, AMS-B, and native or bridge dispatch remain outside hardware testing.
+
+## [1.1.120] – 2026-12-12
+
+- Use the wall, solid infill and sparse infill settings together when listing spools for an unsliced 3MF. A lid made entirely in a different colour no longer asks for its unused base spool.
+- Read a single-volume Studio object's base colour from the object. When a design changes the part's filament, update the object as well so Studio slices the new colour. Keep separate feature colours and the other objects intact. Adding another part keeps the first one in its original base colour.
+
+Checked seven variations of a two-plate project against local Bambu Studio 02.08.02.61 slices, including an edited lid. No physical print was run. These checks do not cover height-range overrides.
+
+## [1.1.119] – 2026-12-11
+
+- Tell the design worker which prompts to load, including when to ask for guidance on fits and flexible parts. This works offline.
+- Show which spool is proposed and which one was selected for a single-colour model. The printer service checks a saved choice against a new report, including the slot, colour, material and filament ID. A changed spool requires a new choice.
+- Wait for the AMS when an empty external slot arrives first. Treat a single external spool as slot 254 even when X1C reports it as 255. Keep the two slots separate on dual-nozzle printers. Exclude abstract or incompatible profiles from the choices.
+- Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
+- Validation uses simulated printer reports and local Bambu Studio slices of black PLA and teal PETG through both MCPs. No print was sent.
+
+## [1.1.118] – 2026-12-11
+
+- Fix Linux CAD setup when the data folder is under `/tmp`. The sandbox now prevents writes beside a job on either temporary filesystem. Python can still create temporary files inside the job.
+- Validation uses bubblewrap 0.11.1 on Linux and the pinned build123d 0.13.0 runtime. Setup, restarts, STEP and STL exports, and rendering pass with temporary storage. The previous behavior affected the sandbox’s own temporary filesystem. Files on the host stayed unchanged.
+
+## [1.1.117] – 2026-12-11
+
+- Report H3C and P3C connections as status only in Counterpart. A saved P1S setting can no longer make an H3C serial advertise P1S printing, resume or AMS spool choices. Keep the stop action available.
+- Offer named monitoring connections to compatible Add Printer forms. Discovery and setup identify them separately from printable models, including an announcement that supplies only a known model ID and an unfamiliar serial prefix.
+- Refuse writes to a known status-only target before choosing a transport. Uploads, deletions and accessory changes check live identity, including non-printable files. A stale camera setting no longer starts a P1S camera on these models. Stop and heater-off stay on the correct route after replacing an X2D.
+- Keep the same CPU activity threshold at shorter slicer timeouts. A busy Mac could otherwise stop a working slice with a one-second stall setting. The default timeout is unchanged.
+- Validation uses simulated MQTT reports and Bambu Studio [H3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N10.json) and [P3C](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/resources/printers/N11.json) definitions. Neither printer has been tested on hardware.
+
+## [1.1.116] – 2026-12-11
+
+- Wait for the printer to accept its MQTT report subscription. Share a pending connection only with the same host, serial and LAN code. Drop a closed socket and its reports together, ignore its late events, and let the next request reconnect. Keep one report parser per connection and preserve the time a status report arrived across polls, version replies and command acknowledgements.
+- Recognize an A1 or A1 mini by its configured model when a serial prefix is unknown on the configured printer. Keep explicit `/<file>` SD-root paths distinct from bare cache filenames. Thanks to [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware report and root-path verification in [#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209).
+- Check a fresh report for the same job after a confirmed `clear_hms_errors` request. Report remaining codes or an unconfirmed result when the printer cannot verify the change. Keep the physical inspection and print checks in place. [@kolyan94](https://github.com/kolyan94) reported the persistent A1 mini nozzle alert in [#196](https://github.com/DMontgomery40/bambu-printer-mcp/issues/196).
+- Forward cancellation through template and automatic slicing and stop before dispatch if preparation was cancelled. Skip a cancelled launch and bound the wait for output from a stalled slicer’s helpers. Accept `configured_only` on `counterpart_printer_info`, which already answers without contacting a printer.
+- Stop a cancelled CAD runtime re-check before starting its verification process, interrupt a busy wait at the call deadline and remove temporary verification files on success or failure.
+- Forward interrupted test runs to their child processes and wait for test servers to exit before checking temporary files.
+- Validation uses simulated reports, local MQTT over TLS, and local slicer processes. No physical alarm clearance or print was tested.
+
+## [1.1.115] – 2026-12-10
+
+- Report both nozzles of a dual-nozzle printer in `get_printer_status` as `temperatures.nozzles` (`id`, `nozzle` as `main`/`deputy`, `actual`, `target`, and `active`), and decode `temperatures.nozzle` from the active V2 extruder (`device.extruder`, sharing the `ParseV2_0` decoder with `counterpart_print_progress`) with fallback to legacy `nozzle_temper`/`nozzle_target_temper` so preparation reads do not lag behind the active nozzle (#212). Display data only; single-nozzle reports omit `temperatures.nozzles`, and safety gates remain unchanged.
+- Credit Paolo Fedele ([@fedeleinformatico](https://github.com/fedeleinformatico)) for the idle and live-printing H2D (firmware `01.04.20.00`) MQTT payload captures, `ParseV2_0` analysis, and initial patch in #212. Maintainer validation uses offline unit and mocked-status regressions; H2D Pro, H2C, and X2D are not separately hardware-verified.
+
+## [1.1.114] – 2026-12-09
+
+- Route A1 mini (`a1mini`, normalized across model aliases such as `Bambu Lab A1 mini`) `print_3mf` jobs through the same SD-root `/<file>` upload and `project_file` (`file:///sdcard/<file>`) dispatch as the full-size A1, replacing the legacy `/cache/` + `gcode_file` route that A1 mini firmware `01.09.00.00` rejects (#209), and expose A1/A1 mini root `/<file>` entries in `list_printer_files`, `delete_printer_file`, and explicit `/<file>` lookups while bare names keep referring to `cache/`. P1 and X1 models keep their legacy route.
+- Accept a P2S user-canceled terminal report (`gcode_state: "FAILED"`, `fail_reason: 50348044` / `0x0300400C`, `print_error: 50348044` or `0`, and a named prior job) as ready for the next print or AMS slot edit while keeping HMS, fresh identity, nozzle/material, and preflight job-binding checks intact (#210). Other print errors, missing/other `fail_reason` codes, non-`FAILED` states (including `PAUSE`), and models without hardware evidence remain blocked.
+- Credit [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware `01.09.00.00` reproduction and multi-print local verification in #209, and [@lamadejs19](https://github.com/lamadejs19) for the P2S canceled-job MQTT payload evidence and local verification in #210. Maintainer validation uses offline mocked-transport regressions; no maintainer physical A1 mini or P2S print is claimed.
+
+## [1.1.113] – 2026-12-08
+
+- Auto-create a missing `/cache` folder with an absolute `MKD /cache` command (no CWD mutation) and retry the upload once when FTPS uploads into `/cache` hit `553` (or `LIST /cache` returns `550`) and a fresh root listing confirms `cache/` does not exist on the printer's drive (#207). When `MKD /cache` itself is refused or `553` persists on non-X1C models, report the storage/mount/restart hint while keeping X1C's `bambu_native` hint and failing closed if `/cache` already exists.
+- Report `missingDirectories` in `list_printer_files` whenever `cache/`, `timelapse/`, or `logs/` is absent from the printer's root listing, keeping `directories` empty-array keys unchanged for compatibility (#207).
+- Check Bambu Studio 2.9+'s `hms/cloud/` (and `hms/local/`) subdirectories before/alongside `hms/` in `studioDownloadedText` so `counterpart_print_progress` picks up server-updated HMS descriptions installed by Bambu Studio 2.9+ (#206). Display text only; the print-safety HMS gate remains pinned to bundled tables.
+- Credit [@chasemakes](https://github.com/chasemakes) for the P2S firmware `01.03.00.00` freshly-formatted USB drive reproduction and `MKD cache` verification in #207 and the Bambu Studio 2.9.2 `hms/cloud/` layout report in #206. Maintainer validation uses offline mocked-FTPS and fixture regressions; no maintainer physical P2S test is claimed.
+
+## [1.1.112] – 2026-12-06
+
+- Add real Counterpart app screenshots to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).
+- Strip EXIF, GPS, and XMP metadata from all setup photos and documentation images in `docs/images/`.
+
+## [1.1.111] – 2026-12-06
+
+- Harden `counterpart_diagnostics` redaction for the remaining re-check variants (#165): decode HTML named entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and double-encoded (`%25xx` / `&amp;lt;`) held secrets, redact N-element secret tuples (`["BAMBU_TOKEN", "…", "scope"]`), match hyphenated name fields (`env-name`, `setting-name`) separator-agnostically, recognize timestamp-prefixed `Content-Disposition` multipart headers with a 200-line cap when no closing boundary is present, withhold bearer tokens wrapped across two or more unindented lines without swallowing following log lines, and reword the permanent plug-in/native-helper diagnostics note so it survives companion re-cleaning.
+- Harden CAD purpose checks and add CI coverage (#164): measure maximum local penetration depth (in addition to average overlap thickness) so a deep post cannot hide inside a wide shallow contact, reject mirrored chiral parts in `use()` while accepting genuine rigid rotations, match multi-solid parts one solid at a time via exact bipartite matching so multi-bracket designs can move apart into their used spacing without losing chiral validation, and add a path-filtered `cad-purpose` GitHub Actions workflow running `tests/cad-purpose.test.mjs` against the pinned `build123d` runtime.
+- Clarify Windows / WSL 2 FULU bridge setup (`PJARCZAK-BAMBU` distro, `%APPDATA%\OrcaSlicer\plugins` mapping, and `platform: "win32"` path-forwarding limits) in `docs/FULU.md` (#194).
+- Add [Counterpart and the standalone code-CAD engine](./docs/COUNTERPART.md) (plus README section and docs-site page) documenting the open-source Counterpart app, its zero-tracking network model, the standalone `build123d` CAD engine, prompts/cookbook, physics verification math, and real physical prints vs software-verified checks.
+
+## [1.1.110] – 2026-12-06
+
+- Bind configured environment credentials (`BAMBU_TOKEN` / `BAMBU_PRINTER_ACCESS_TOKEN`, `BAMBU_SERIAL` / `BAMBU_PRINTER_SERIAL`, `BAMBU_DEV_ID`) to the configured default host across tool calls, `printer://<host>/...` resource URIs, and FULU bridge `dev_ip` overrides, and require a non-empty access token before opening Bambu MQTT, FTPS, or camera connections. Overriding `host` to another printer now requires explicit per-call credentials instead of attaching environment secrets, while preserving self-signed LAN TLS compatibility on stock Bambu printers. Reported via static code review by Dmitry Sergeev (@SergeevDmitry); verified with offline unit and stdio MCP regressions without physical printer traffic.
+
+## [1.1.109] – 2026-12-06
+
+- `set_ams_slot` declares an AMS slot's or the external spool's filament over LAN MQTT, as Bambu Studio's filament edit does for slots without RFID (#191): from a Bambu filament profile name (resolved through its `inherits` chain) or an explicit id and type, with colour and nozzle range. It changes a slot only while the printer reports IDLE, FINISH, or an ended FAILED report that print dispatch also accepts, validates AMS, AMS-HT and external ids (dual-nozzle external spools by nozzle), reads the slot back and reports `applied`, `unchanged`, `mismatch` or `unconfirmed` with the slot's previous values, and marks the result a manual declaration. `clear: true` sends Studio's reset. The X2D stays on `x2d_native_control`. Validation covers mocked-transport tests; dual-nozzle external spools follow Bambu Studio ids but are untested on hardware.
+- Bind the official startup `M620.10 A0`/`A1` flush setup pair on X2D, H2D, H2D Pro, H2C, H2S and P2S to the initial filament loaded by the immediately following `M620 S<id>A`, instead of checking `T` (`flush_temperatures`) and `P` (`nozzle_temperature_initial_layer`) against every declared material. Multi-material jobs whose initial filament flushes above another declared filament's policy limit (such as PETG at 270 °C alongside a PLA support interface) now pass inspection. Binding applies once during startup before any filament selection or deposition, requires an identical `A0`/`A1` pair with only matching `M620.11` / balanced `M628 S1`–`M629` setup commands before `M620 S<id>A`, keeps both `T` and `P` checked against the hardware and initial-filament ceilings, and falls back to every declared material for other models or malformed/intervening commands. Thanks to Ryan (@milkyskies) for the report in #184 and initial fix in #185. Validation is offline against synthetic regressions and the installed Bambu Studio 02.08 startup templates; no physical print is claimed.
+- Accept exact `stat: 5` (unreliable + unknown) for stock H2D chipless nozzles (`sn: "N/A"`) as configured nozzle settings alongside H2S, retaining diameter, type, flow-variant, material and fresh observed identity checks. Other models without hardware evidence (such as H2D Pro, H2C and X2D), chipped unknown nozzles, abnormal states and non-exact stat values stay blocked. Thanks to @asafweis for the H2D firmware 01.03.00.00 nozzle report and diagnosis in #187. Evidence: contributor firmware report and offline regressions; no maintainer physical print test.
+- Automatically pass `--ensure-on-bed` to Bambu Studio CLI when `scale` (other than 1), `rotate_x`, or `rotate_y` is requested and `ensure_on_bed` is not explicitly set, preventing empty-layer failures on downscales and silent below-bed truncation on upscales or tilts while honoring an explicit `ensure_on_bed: false`. Credit Andrew Pond (@apond308) for the Bambu Studio 02.09.02.62 reproduction and P1S report in #189. Verified with offline CLI-argument regressions and local macOS Bambu Studio 02.08.02.61 slicing; no physical printer operation is claimed.
+- Export binary STL instead of ASCII STL in `saveSTL` and `extend_stl_base` (covering `lay_flat`, `scale_stl`, `rotate_stl`, `translate_stl`, `modify_stl_section`, `merge_vertices`, `center_model`, `extend_stl_base`, and OrcaSlicer's pre-transform helper), keeping intermediate meshes ~6× smaller and avoiding concatenated ASCII headers. Credit Andrew Pond (@apond308) for the size measurement and diagnosis in #190.
+- Accept an A1 mini that retains `gcode_state: "FAILED"` after a stopped job when the fresh report explicitly shows `print_type: "idle"`, `print_error: 0`, an empty `hms` array, and a named prior job, matching the existing P1S (#87) and A1 (#133) terminal-state recovery while keeping active errors, non-empty HMS entries, job-change mismatches, and other models blocked. Thanks to Mykola (@kolyan94) for the A1 mini hardware report and local verification in #195. Maintainer validation uses offline regressions; no maintainer physical printing is claimed.
+- Resolve `get_printer_filaments` profiles through inherited `filament_id` and `compatible_printers` (including nested `BBL/filament` brand subdirectories) before falling back to name heuristics or uninstantiable `@base` profiles, so printers such as P1S 0.6 mm resolve shared family profiles like `PolyLite PETG @BBL X1C.json` instead of `@base` templates with incorrect volumetric flow limits. Thanks to Andrew Pond (@apond308) for the P1S 0.6 mm reproduction and diagnosis in #198. Validation covers offline fixture regressions and verification against installed Bambu Studio profiles; no physical print is claimed.
+- Accept a fresh H2D report that stays `FAILED` after a stopped job when `print_error: 0`, `fail_reason: 0300400C` (`50348044`), and a prior job name or file are reported, keeping HMS, identity, nozzle, material, and preflight job-binding checks intact. Models without hardware evidence (such as H2D Pro and H2S) remain blocked.
+- Treat Bambu Studio's startup `M620.17 T<0|1> S<target> L0` unused-nozzle calibration fallback on X2D, H2D, and H2D Pro like OrcaSlicer's `L-1` form before deposition when `plate_N.json` `filament_ids` excludes filament 0: check `S` against the model hardware limit and every declared material without marking filament 0 as a required spool. Reported and locally verified on H2D firmware 01.03.00.00 with Bambu Studio 02.09.01.70 by [snorkleboy13](https://github.com/snorkleboy13) in [#200](https://github.com/DMontgomery40/bambu-printer-mcp/issues/200); maintainer validation uses offline regressions and installed Bambu Studio templates, with no maintainer physical print claimed.
+- Normalize numeric MQTT `sequence_id` values to strings at runtime in `TolerantBambuClient.publish`, `publishStudioJson`, and `readFreshPrinterStatus`, guard known unpatched `bambu-node` internal status errors with a one-time `stderr` diagnostic warning, and document Bun (`bun pm trust bambu-printer-mcp` / `trustedDependencies`) and pnpm 10+ (`pnpm approve-builds`) lifecycle script setup in `docs/SETUP.md`. Fixes P2S firmware 01.03.00.00 silently ignoring commands when `postinstall` is blocked by Bun or pnpm 10+. Credit Rylan Davis (@RADavis03) for diagnosing the Bun/pnpm blocked-`postinstall` root cause in #182. Validation uses offline mocked-transport regressions; no physical P2S test is claimed.
+
+## [1.1.108] – 2026-12-02
+
+- Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
+
+- Verify that idle P2S fresh-status requests and local, global and npm-exec installations use the existing string MQTT sequence-ID patch, with an offline regression that ignores numeric IDs. Credit Rylan Davis (@RADavis03) for the firmware 01.03.00.00 comparison in #182. The reported installation discrepancy remains under investigation; no new runtime fix or physical-printer verification is claimed.
+
+## [1.1.107] – 2026-12-01
+
+- Refresh cross-spawn to 7.1.2 for GHSA-ghv9-86vm-4v8m, the Windows batch-file argument injection advisory affecting the MCP SDK dependency. Keep the SDK, bambu-node, MQTT and required dependency patches unchanged. Validation covers offline MCP process/argument and installed-package regressions; no physical printer or native Windows execution is claimed.
+
+## [1.1.106] – 2026-11-30
+
+### Changed
+- Update MQTT.js to 5.17.0 for malformed-packet handling and secure-transport fixes, and enforce that minimum in installed-consumer checks.
+- Update sharp to 0.35.6 for upstream image-processing memory and metadata fixes.
+
+## [1.1.105] – 2026-11-27
+
+### Changed
+- Document Bambu Scan 01.00.00.50 mesh exports and a manual STL preparation workflow, keeping proprietary projects, unverified units and scanner controls outside the supported integration.
+
+## [1.1.104] – 2026-11-26
+
+### Fixed
+- Accept Blender Lab MCP export receipts from structured or JSON-encoded stdout while retaining request/path matching, output validation and error rejection. Thanks to @miserani for the reproduction and contract evidence in #177.
+
+### Changed
+- Track S1 and Bambu Scan as announced scanner/software capabilities, with Windows availability and explicit integration-contract gaps.
+
+## [1.1.103] – 2026-11-24
+
+### Added
+- Recognise P3C's published N11/331 identity in status, with offline regressions that keep print, upload, heating, resume and error clearing blocked. Its seven-nozzle print path and rack status remain unverified; no P3C hardware testing is claimed.
+
+### Changed
+- Pin the optional Linux X2D networking plug-in to 02.09.02.50 after matching Studio 2.9.2's PrintParams layout and verifying the archive and required library hashes. Linux loading and physical dispatch remain untested for this build.
+- Document actual isolated Studio 02.09.02.62 P1S/H2D/H2C slicing and selected-file inspection, including P1S/H2C two-colour settings and rejection of missing or malformed profiles.
+
+### Fixed
+- Isolate the no-Studio-config transport regression from local desktop preferences.
+
+- Slice a model again after its contents change, even when its filename contains a semicolon. Thanks to @d0ukan for the reproduction, fix and regression tests in #175.
+
+## [1.1.102] – 2026-11-23
+
+### Fixed
+
+- Accept the stock H2S chipless nozzle's exact `stat: 5` report as configured nozzle settings, retaining diameter/type/flow comparisons and fresh printer safety checks. Other models, chipped unknown nozzles and abnormal states stay blocked. Thanks to @jappyjan for the firmware report, reproduction and fix in #172. Evidence: contributor report from H2S OTA 01.02.00.00 / TH 02.00.19.36 and offline regressions; no maintainer physical print test.
+
+## [1.1.101] – 2026-11-23
+
+### Added
+
+- `get_printer_status` on an H3C adds `toolRack`, its tool rack, nozzles and AMS-3H units decoded as Bambu Studio 02.09.01.70 reads them:
+  - `holder`: the rack's status, job, steps, type and calibration, and an AB rack's position.
+  - `nozzles`: each nozzle's id, whether it sits on the rack, its dock address and whether that dock is calibrated, presence, diameter, type, current and target temperature, the AMS slot feeding it, its bound AMS units (those the report lists), serial, filament id and colour. On a directly connected rack it also gives whether filament is loaded.
+  - `rackAms`: AMS units of rack type 6 ("AMS-3H") or 7 ("AMS-B"), with the trays they report.
+- A value Studio's code doesn't define stays `unknown`. Integer fields given as strings, entries without an id, and the undocumented `hc` bits are not decoded. A rack position, a nozzle id, a filament and a spool are never merged into one number.
+- `toolRack` is shown for status only. It is not safety evidence and enables no H3C operation. Other printers' status, including an H2C's rack, is unchanged.
+- The field layout comes from Studio's source (`DevNozzleRack`, `DevNozzleSystem`, `DevFilaSystem` at `56a57d00`). It has not been checked against a real H3C report.
+
+## [1.1.100] – 2026-11-22
+
+### Added
+
+- `get_printer_status` names a Bambu Lab H3C as `H3C`, from its reported model id `N10` or serial prefix `32X` (Bambu Studio 02.09.01.70, `resources/printers/N10.json`). Before, it showed the raw id or `Unknown`, and fresh safety checks waited until they timed out.
+- The H3C is status-only. Printing, uploading a printable file, heating, resuming and clearing errors refuse it at the fresh identity check, before anything is uploaded or sent, whatever `bambu_model` was requested. Stop and heater-off still work. `h3c` is not a `bambu_model` value, setup choice or discovery model, and it is kept out of the H2C/H2D two-nozzle, external-spool `254`/`255`, FTPS-root and cancelled-job rules.
+- An H3C reporting another model's id or serial is still refused as contradictory.
+- A multi-colour `slice_stl` for an H3C leaves its filament feed unknown, so the slice is flagged rather than refused. Its feeds are not counted by the requested model's external-spool or AMS rules.
+- This support comes from Bambu Studio's source only. No H3C report has been captured, and nothing was tested on H3C hardware. Its nine-nozzle tool rack, AMS-3H, filament-to-nozzle mapping, G-code, upload storage and print command are not implemented yet.
+
+## [1.1.99] – 2026-11-20
+
+### Fixed
+
+- Prints that use both extruders of an H2C, H2D, H2D Pro or X2D, sliced with Bambu Studio 02.09.01.70, pass file inspection. Its `M104 T<heater> S<target> N0 W|C` pre-heating and pre-cooling lines are accepted in that exact form only; the target keeps its hardware and material ceilings.
+- `upload_file` without printing puts a bare filename at the FTP root on H2-series printers (not X2D) instead of under `cache/`, which an H2C refuses with `553 Could not create file.` It returns the path as `/<name>`.
+- `list_printer_files` lists files in an H2-series printer's top-level folder (`directories["/"]`, and `/<name>` in `files`), where H2-series printers keep print and upload files. On those printers `delete_printer_file` and `start_print_job` accept that `/<name>`; a bare name still means `cache/<name>`.
+- An H2C that reports `FAILED` with `0300400C` ("The task was canceled.") after a stopped job is ready for the next print or upload, as an X2D already is.
+
+- Keep non-H2 file listings on their existing paths so a listed root name cannot select a different cache file. Reject undocumented `N1` variants of Studio's new markers.
+- Credit @razorback16 for the fixes and H2C hardware report. Maintainer verification uses isolated software and mocked transports, with no physical print or root G-code dispatch.
+
+## [1.1.98] – 2026-11-17
+
+### Fixed
+
+- A slice in two or more colours no longer goes through silently on a printer that can't feed them. Beta 8's DAD replay sliced a two-colour 3MF with declared colours for a P1S with no AMS: it succeeded with 85 filament changes and no warning, and would have been sent as a print that stops 85 times.
+  - Every multi-colour slice from `slice_stl` carries `filament_feed`: the colours, the filament changes the slicer reports, and whether the printer can feed them.
+  - The printer can feed its AMS trays, or without an AMS one external spool per nozzle, read from a fresh status report. A connected printer whose report's AMS block lists no unit (or reports `ams_exist_bits` of zero) has no AMS; a partial block without its unit list is unknown. Two external spools on a dual-nozzle printer without an AMS feed two colours only with each on its own nozzle, which isn't read here, so that slice is flagged rather than passed; likewise one colour more than the AMS holds on a dual-nozzle printer, which the other nozzle's external spool may feed. An AMS unit reported without its tray list counts as its kind holds (one for an AMS HT, four for an AMS). The model alone never decides it. Colours are counted per plate, the changes of every multi-colour plate are added up, and a slice with no filament change is never refused. The printer's report is the one its status read returns; whether that report is fresh rather than cached is not yet checked.
+  - When the printer is known not to feed the colours, the slice is refused with the 1.1.97 shape: code `needs-more-filaments`, `filament_slots`, plus the new `filament_changes`, and a plain `slicer_report.message`. Example: "This prints in 2 colours. Your printer has no AMS, so it would stop 85 times for you to change filament. Print it in one colour instead, or print each colour as its own part."
+  - `manual_filament_changes: true` returns the slice instead, for a person who will change filament by hand, and says how often it stops.
+  - When the printer can't be asked (no credentials, unreachable, `use_printer_filaments: false`, or a non-Bambu printer), the slice succeeds, flagged, and its message gives the number of changes.
+  - `fdm_multicolor` makes a copy in one colour by default on a printer that can't feed its colours, and the summary says why ("Your printer has no AMS, so it's one colour; ask for two colours if you'll change filament by hand"). `cad_design` and `fdm_slicing` point to it.
+  - Tested with the DAD-shaped two-colour slice result (69.4 g + 43.8 g, 85 changes) on a stubbed P1S report with no AMS, one with an AMS, and no printer; nothing was sent to a printer.
+
+## [1.1.97] – 2026-11-16
+
+### Added
+
+- `counterpart_part_meshes` (counterpart/1) writes one STL per printable part of any 3MF into a new folder inside `out_dir`. The 3MF can be a pass's, `counterpart_make_3mf`'s, `cad_run`'s `project_3mf`, or a designer's Bambu Studio, OrcaSlicer or plain 3MF.
+  - It returns `units: "mm"`, `folder` and `parts: [{id, name, plate?, color?, filament?, painted?, stl_path, triangles, size_mm}]`.
+  - Each STL is in the 3MF's build frame, with component transforms, build-item transforms and the model's unit applied, so the parts line up when drawn together.
+  - `color` is the 3MF's own filament colour. A part beyond the read limits is listed in `skipped` with the reason.
+  - One mesh placed twice as a component gives two parts. A mirrored placement keeps its surface facing out. A sub-file component that shares its root object's id is read as that component. One call writes at most 4 million triangles, checked while nested components are expanded; the rest go in `skipped`.
+  - `list_3mf_plates` adds `components` to a part its object places more than once, and `parts_truncated` to a plate with more than 1000 parts. A plain 3MF's part names come from its objects' own names.
+  - `counterpart_printer_info` advertises it as `capabilities.partMeshes`.
+  - Tested with a hand-built two-plate project (sub-file components, a rotated copy, a modifier, a non-printable item, centimetre units) and with the DAD pass's own 3MF: two parts, read in under a second. Refs DMontgomery40/scan-to-make#691 and #845.
+- `counterpart_make_3mf` takes an optional `parts[].color` (`#RRGGBB`), and so does `cad_run`'s `project_3mf().add_part(..., color=)` for a new project.
+  - When every filament has one, the 3MF declares them in `project_settings.config` `filament_colour`, as Bambu Studio does. `slice_stl` and `counterpart_part_meshes` then read them back.
+  - Without colours, the file is unchanged.
+  - Sliced with Bambu Studio 02.08.02.61 on macOS for a P1S from the DAD pass's parts: two slots and plate G-code with one profile per slot, with one profile for both, and with no profiles given. The sliced file kept both colours. No printer was contacted.
+- When a slice that worked warns of floating regions, `slice_stl` adds `next`, the stop rule: one targeted fix and one re-slice, then report it or slice with supports on.
+  - The rule says that a separate body in mid-air, or a region on a feature that carries load or makes a fit, is not cosmetic.
+  - For an STL the slicer did not turn or scale, it also adds `floating_regions`. Each region gives where it starts (`z` above the model's lowest point), how far it hangs (`depth_mm`), and the box of what hangs, in the STL's own x and y.
+  - The slicer itself gives no location. These come from a sweep over the STL's surface for downward-facing low points above the plate. Each box covers the whole hanging surface up to where it joins the rest, whatever the facet order.
+  - Tested on synthetic meshes and with a mocked slicer result. Refs DMontgomery40/scan-to-make#859.
+
+- `measure_scan(scan)` in `cad_run` scripts measures a captured object once, before any design (scan-to-make #859; the DAD pass wrote two measuring scripts of its own).
+  - It keeps the scan's main piece and removes the turntable or support it stands on (its plane fitted, even when tilted) and any floating pieces.
+  - Removed pieces count nowhere in the size or profile, and the profile is the surface's own cross-section at each height, so a mesh of large triangles still has one.
+  - It removes a support only when it is round and well wider than what stands on it. When it does, the result also gives `uncut_size_mm` and a note to check the photos, since the cut piece may be the object's own base. A lamp's own square base is kept.
+  - It prints `scan_measure`: the object's size in its own frame (long side on x), its length and depth at ten heights, and what it removed. It saves `scan-measure.png`, the silhouettes from three sides with 10 mm ticks, and returns the object alone as a mesh.
+  - `cad_design` tells the worker to design from it.
+  - On the DAD pass's own scan (copied read-only from the capture), it finds the sign alone, 196 × 22.6 × 103.2 mm, without the 1° tilted turntable disc or the floating chunk, in under 3 seconds. A synthetic fixture is in the suite; the real scan runs only where `DAD_SCAN_MESH` points to it.
+
+### Changed
+
+- `blender_mcp_setup`'s answer for an unset Blender is a plain sentence a new tester can read: "Blender isn't connected to your printer software yet. Scan cleanup can use it once it is; printing never needs it." The settings it needs (`BLENDER_MCP_COMMAND`, `BLENDER_MCP_ARGS`) are in a new `settings` field. Refs DMontgomery40/scan-to-make#851.
+- The design guidance builds early, in pieces (scan-to-make #859; one pass spent 42 minutes thinking before its first geometry).
+  - `cad_design` asks for a rough but complete first `cad_run` within the first few turns, then one body or mechanism per run: never a whole multi-part script planned in one thought.
+  - The steps before the first build (bought products, the cookbook example, the mechanism) are a sentence each. `PURPOSE` and the concept docstring start with the first build and grow with it; `use()` follows once the main bodies exist.
+  - Every check still applies, as soon as the geometry it checks exists. `cad_run` calls go one at a time, because parallel calls only queue.
+  - Colour parts come from the same run as the model (`project_3mf`), never from re-running the script once per colour.
+  - `fdm_design`, `fdm_after_slice` and `fdm_slicing` add the slicer-warning stop rule. `fdm_multicolor` adds the one-run colour rule.
+
+### Fixed
+
+- A slice with more filament colours than filament slots now refuses with code `needs-more-filaments`, `filament_slots: {colours, slots}`, and a plain `slicer_report.message` a client can show.
+  - Example: "This design is in 2 colours, but only 1 filament is available to print it. It needs a printer with an AMS loaded with 2 colours, or it can print in one colour."
+  - Before, it gave only "2 filament colours were supplied for 1 filament slots" (the DAD pass, scan-to-make #858).
+  - Tested with a mocked slicer, and with Bambu Studio 02.08.02.61 on macOS for the DAD pass's own call (a 3MF without declared colours, two colours, one filament). Nothing was sent to a printer.
+  - A 3MF that declares its colours slices into one slot per colour even with a single filament profile. Whether that printer has an AMS for it is then a question at print time.
+- `scan_touchup`'s `regions()` no longer raises `IndexError` when a colour region is one or two vertices on a coarse scan. That happened on the DAD sign at the defaults of 6 clusters and 3 mm². A synthetic regression fails before the fix. Refs DMontgomery40/scan-to-make#858.
+
+## [1.1.96] – 2026-11-16
+
+### Fixed
+
+- Detect Fusion's stalled command path even when ping and the design read succeed. `fusion_mcp_status` runs a fresh no-op through the pinned add-in's mutation handler, caps the probe at five seconds, and returns `responsive`, `state` (`starting`, `ready`, `unresponsive`) and a plain `reason`. Startup comes from Fusion's own startup flag; failed probes clear `connected`, close timed-out sessions and never replay. No document is opened or edited. Thanks to David Montgomery for the real-world report in #167. Verified with isolated MCP fixtures and pinned add-in source; no live Fusion or physical printer test.
+
+## [1.1.95] – 2026-11-15
+
+### Added
+
+- A design's purpose is now data the code engine evaluates (scan-to-make #608). A `cad_run` script declares `PURPOSE` (what it is for, the bought product it follows, what it holds, what carries the load, where its user's eye is) and `use()`, which returns the part as used with `held:<name>` and `world:<name>` bodies. The inspection process compiles the purpose into requirements, adding those its words imply (a holder must name what it holds and mounts to; a vehicle takes 1.5 g jolts; a held screen faces the user), computes the force and moment at each mount from the geometry, and checks tape against 3M VHB's published stresses and that a resting part does not tip, lift or slide. It returns `purpose`, `ready` and `renders.use`. `final: true` is recorded only when the design is ready; otherwise `final_refused` gives the reasons. It fails closed where it cannot compute (tape on a contact that is not one flat patch, a mount declared `other` that carries a held body), still checks tape within a mix of mount kinds, holds the designer's numbers to floors (a held mass that fits the held body's size, at least a 1.5 N press, at most 25° off the user's eye for a screen), and needs each tape or rest surface to be a real slab rather than a block shaped to the part. Mesh mode and 3MF projects are unchanged. Three cookbook examples (`desk_edge_cable_holder`, `desk_clamp_hook`, `phone_stand`) carry a purpose and `use()`.
+- `cad_run` takes `role` (`"design"` by default, `"check"` for a fit-check part or reference export) and records it on every receipt; a check run is never final and evaluates no purpose. Every valid run that is not final carries `draft_reasons`, plain sentences saying why, for a client that keeps the last valid run as a draft (scan-to-make #790). Receipts without `role` are design runs. Tested with build123d fixtures of the Nov 11 phone holder (a phone square to the cabin on a 30 mm taped strip is refused; the same phone aimed on a 60 mm pad is ready), a stand that tips, a mount not modelled and no purpose, and with a Sonnet-class capability test; nothing was printed or sliced.
+- `counterpart_diagnostics` (counterpart/1) returns this server's own redacted diagnostics bundle for a tester's bug report, `{package, version, files: [{name, content, truncated}], notes}`, so a client's Export Diagnostics can include the MCP's logs without knowing their paths: the configured printer (model, serial, connection route; firmware is not read), its settings, slicer path and version (never by running the slicer), CAD runtime status, recent tool errors, this run's stderr (MQTT and connection messages), redacted as it is captured. The Bambu network plug-in and native helper logs are left out: other programs write them, and they can hold secrets this server cannot recognise. Redaction fails closed: the configured secrets and secret tool arguments go wherever they appear, also URL-encoded, JSON-escaped or base64 (and before a long line is cut); a logged object is redacted by key before it is written, and an object whose field names a secret loses its other values; JSON files are redacted by structure and stay valid; settings show values only for known non-secret settings; and any log line that names a secret, in any spelling or encoding, is withheld whole with the lines that continue it, keeping its time and level. Serial numbers, error codes, firmware versions and whether a secret is set stay. Names, contents and notes never exceed `max_bytes` (default 4 MiB, at most 8 MiB); a missing file is a note. `counterpart_printer_info` advertises it as `capabilities.diagnostics`. Sends nothing to the printer; tested with mocked logs and no printer. `src/counterpart/diagnostics.ts` is shared verbatim with mcp-3D-printer-server. Refs DMontgomery40/scan-to-make#799.
+
+### Fixed
+
+- `cad_run`'s purpose check fails a held body that sits inside the part (more than 1 mm³ and 0.5 mm deep, or more than half of the body) rather than on it, and a part in `use()` that has `build()`'s volume but not its shape (surface area and principal moments of inertia, within 2%).
 
 ## [1.1.94] – 2026-11-12
 

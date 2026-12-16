@@ -1,4 +1,4 @@
-import { BambuClient } from "bambu-node";
+import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
 export interface FreshPrinterStatusOptions {
@@ -14,6 +14,8 @@ export interface PrinterStateRequirements {
     usedFilamentPositions?: number[];
     /** Verified physical nozzle index for each project filament, composed from the inspected plate mappings. */
     filamentNozzleIndices?: number[];
+    /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
+    filamentNozzleGroups?: number[];
     amsMapping?: number[];
     useAMS?: boolean;
     requireIdle?: boolean;
@@ -50,8 +52,10 @@ export interface ValidatedPrinterState {
     filaments: ReportedFilament[];
 }
 export declare function finiteNumber(value: unknown): number | undefined;
+export declare const TASK_CANCELLED = 50348044;
+export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
 /**
- * X2D retains FAILED after a canceled job even with no active print error.
+ * X2D, H2C, H2D and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -59,10 +63,10 @@ export declare function finiteNumber(value: unknown): number | undefined;
  * Callers still validate HMS, identity, hardware and material configuration,
  * and print dispatch rechecks the identity of the observed job.
  */
-export declare function isCancelledX2DJob(raw: Record<string, any>, model: string): boolean;
+export declare function isCancelledJob(raw: Record<string, any>, model: string): boolean;
 /** Models observed retaining FAILED for a named prior job while explicitly reporting
- * idle with no print error and no HMS: P1S (#87) and A1 firmware 01.08.01.00 after a
- * user-stopped job. Add a model only with that hardware evidence. */
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (#195) after a user-stopped job. Add a model only with that hardware evidence. */
 export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
 /** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit recovery to the models above and
  * a named prior job explicitly reporting idle, no print error and no HMS.
@@ -72,7 +76,7 @@ export declare const nozzleToken: (value: unknown) => string;
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
 export declare function unchippedNozzles(raw: unknown): number[];
 /** The nozzles a raw printer report says are fitted, as validatePrinterState reads them. */
-export declare function reportedNozzles(raw: Record<string, any>): ReportedNozzle[];
+export declare function reportedNozzles(raw: Record<string, any>, model: string): ReportedNozzle[];
 export type HmsEntry = {
     attr: number;
     code: number;
@@ -120,4 +124,13 @@ export declare function externalStorageState(raw: unknown): ExternalStorageState
  * Use only a fresh raw report at the caller. Reject malformed flags rather than
  * stripping arbitrary characters as Studio's general-purpose parser does. */
 export declare function internalPrintingSupported(raw: unknown): boolean;
+/**
+ * Whether `raw.fun` has bit 29 (`0x20000000`) set, indicating Bambu
+ * Authorization Control requires signed MQTT commands (Bambu Cloud / Handy
+ * enabled or Developer Mode off). Confirmed against live X2D captures:
+ * `44029FD1B30F9CB7` (firmware 01.03.00.00, Handy/cloud enabled -> bit 29 set)
+ * vs `40029FD1930F9CB7` (LAN Only + Developer Mode -> bit 29 clear).
+ * Returns `undefined` when `fun` is absent or malformed.
+ */
+export declare function mqttSignatureRequired(raw: unknown): boolean | undefined;
 export {};

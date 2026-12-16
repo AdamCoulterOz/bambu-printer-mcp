@@ -9,6 +9,7 @@
  * H2D: https://cdn1.bambulab.com/documentation/h2d/en/H2D_Laser_Full_Combo_20250305.pdf
  * H2D Pro: https://bambulab.com/en/h2d-pro/tech-specs
  * H2C: https://csm.bblcdn.com/hub/eca403f48aee405393afc97adbbf6422.pdf
+ * H3C: Bambu Studio 211e4497, resources/printers/N10.json and BBL/machine/Bambu Lab H3C 0.4 nozzle.json
  * H2S: https://bambulab.com/it/support/buying-guide
  * P2S: https://blog.bambulab.com/the-icon-redefined-meet-the-p2s-a-completely-reengineered-version-of-the-ultra-productive-p1-series/
  * X2D: https://csm.bblcdn.com/hub/7c58718aaa2e40edab56efb87419a96a.pdf
@@ -27,6 +28,7 @@ export const MACHINE_LIMITS: Readonly<Record<string, {nozzle: number; bed: numbe
   h2d: {nozzle:350,bed:120,chamber:65,volume:[350,320,325]},
   h2dpro: {nozzle:350,bed:120,chamber:65,volume:[350,320,325]},
   h2c: {nozzle:350,bed:120,chamber:65,volume:[330,320,325]},
+  h3c: {nozzle:350,bed:120,chamber:65,volume:[330,320,325]},
   h2s: {nozzle:350,bed:120,chamber:65,volume:[340,320,340]},
   x2d: {nozzle:300,bed:120,chamber:65,volume:[256,256,260]},
 };
@@ -48,9 +50,13 @@ export const ACCEPTED_FILE_MODELS: Readonly<Record<string, ReadonlySet<string>>>
 export function fileModelFitsPrinter(fileModel: string, printerModel: string): boolean {
   return fileModel === printerModel || ACCEPTED_FILE_MODELS[printerModel]?.has(fileModel) === true;
 }
+/** A model name as this server spells model values: case, a "Bambu Lab" prefix, spaces, underscores and hyphens don't count. */
+export function modelSpelling(value: string): string {
+  return value.trim().toLowerCase().replace(/^bambu\s*(?:lab\s*)?/, '').replace(/[\s_-]/g, '');
+}
 export function normalizeModel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  let model = value.trim().toLowerCase().replace(/^bambu\s*(?:lab\s*)?/, '').replace(/[\s_-]/g, '');
+  let model = modelSpelling(value);
   if (model === 'x1carbon') model = 'x1c';
   return Object.prototype.hasOwnProperty.call(MACHINE_LIMITS, model) ? model : undefined;
 }

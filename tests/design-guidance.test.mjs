@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { DESIGN_PROMPTS, FDM_SLICING_PROMPT, slicingGuidance, FDM_AFTER_SLICE, FDM_ASSEMBLY, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_URI, FDM_FLEXURES, FDM_CORE, FDM_MULTICOLOR } from "../dist/design-guidance.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -158,4 +158,59 @@ test("fdm_slicing says how the configured slicer orients, makes supports and che
 
   // The remote service orients and supports but its name is its own.
   assert.match(slicingGuidance("orca-slicer-api", { supports: true, orient: true }), /the remote OrcaSlicer service \(orca-slicer-api\)'s own auto-orient/);
+});
+
+// scan-to-make #859: a pass spent 18 minutes rebuilding and re-slicing to chase one floating-regions warning, and
+// another 42 minutes planning before its first geometry.
+test("the guidance builds early and stops chasing a cosmetic slicer warning after one aimed fix", () => {
+  for (const text of [FDM_CORE, FDM_AFTER_SLICE]) assert.match(text, /A cosmetic (slicer )?warning \(floating regions, small islands\) gets one targeted fix and one re-slice, then stops: report what remains, or slice with supports on/);
+  assert.match(FDM_AFTER_SLICE, /never loop rebuild and re-slice to chase it/);
+  for (const [slicer, supports] of [["bambustudio", true], ["prusaslicer", false]]) {
+    const text = slicingGuidance(slicer, { supports, orient: supports });
+    assert.match(text, /- Warnings: A cosmetic warning \(floating regions, small islands\) gets one targeted fix and one re-slice, then stops/);
+    assert.match(text, /floating_regions: each one's z, depth and box/);
+    assert.match(text, /A region that is a separate body in mid-air, or on a feature that carries load or makes a fit, is not cosmetic/);
+  }
+  assert.match(FDM_CORE, /the first geometry is how you check a plan, not the reward for finishing one/);
+  assert.match(FDM_CORE, /Write the concept down in a few lines, with the first build rather than as a plan before it/);
+  assert.doesNotMatch(FDM_CORE, /before any geometry/);
+  assert.match(FDM_MULTICOLOR, /its colour parts come from the same cad_run as the model/);
+});
+
+// Beta 8's DAD replay (Nov 17): a copy in its photos' two colours went to a P1S with no AMS, 85 manual changes.
+test("the multicolour guidance makes a copy in one colour on a printer that can't feed its colours, and says why", () => {
+  assert.match(FDM_MULTICOLOR, /First check that the printer can feed the colours itself\. get_printer_filaments lists its AMS trays/);
+  assert.match(FDM_MULTICOLOR, /make the design in one colour by default, even a copy of an object the photos show in several/);
+  assert.match(FDM_MULTICOLOR, /"Your printer has no AMS, so it's one colour; ask for two colours if you'll change filament by hand\."/);
+  assert.match(FDM_MULTICOLOR, /slice with manual_filament_changes: true and say how many times it stops/);
+  assert.match(slicingGuidance("bambustudio", { supports: true, orient: true }), /- Colours: a slice in more colours than the printer can feed[^\n]*needs-more-filaments/);
+});
+
+test("the configured design pass lists resolvable prompts and when to call design_guidance", async t => {
+  for (const enabled of [true, false]) {
+    const client = await server(t, {CAD_ENABLED: enabled ? "1" : "0", PRINTER_TYPE:"bambu"});
+    const {tools} = await client.listTools();
+    const info = tools.find(tool => tool.name === "counterpart_printer_info");
+    assert.ok(info.outputSchema.properties.designPrompts);
+    const reply = await client.callTool({name:info.name, arguments:{configured_only:true}});
+    assert.notEqual(reply.isError, true, reply.content?.[0]?.text);
+    const {designPrompts} = reply.structuredContent;
+    assert.equal(designPrompts.design, "fdm_design");
+    assert.equal(designPrompts.slicing, "fdm_slicing");
+    assert.equal(designPrompts.cad, enabled ? "cad_design" : undefined);
+    for (const name of [designPrompts.design, designPrompts.slicing, designPrompts.cad].filter(Boolean)) {
+      const result = await client.getPrompt({name});
+      assert.ok(result.messages[0].content.text.trim().length > 100);
+    }
+    assert.equal(designPrompts.onDemandTool, "design_guidance");
+    const topics = tools.find(tool => tool.name === designPrompts.onDemandTool).inputSchema.properties.name.enum;
+    assert.deepEqual(designPrompts.onDemand.map(topic => topic.name), topics);
+    for (const name of ["fdm_fit", "fdm_flexures"]) {
+      assert.ok(designPrompts.onDemand.find(item => item.name === name)?.when.trim());
+      const result = await client.callTool({name:designPrompts.onDemandTool, arguments:{name}});
+      assert.notEqual(result.isError, true);
+      const served = (await client.getPrompt({name})).messages[0].content.text;
+      assert.equal(result.structuredContent.text, served);
+    }
+  }
 });

@@ -21,26 +21,27 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
+import { studioSettings } from "./plate-filaments.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 
 const MAX_PARTS = 64;
 const MAX_FILAMENT = 64;
 const MAX_STL_BYTES = 256 * 1024 * 1024;
 const MAX_TOTAL_TRIANGLES = 5_000_000;
-const PART_KEYS = new Set(["stl_path", "name", "filament"]);
+const PART_KEYS = new Set(["stl_path", "name", "filament", "color"]);
 
 export class Make3mfError extends Error {}
 
 const isFilament = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_FILAMENT;
 
 type Mesh = { vertices: Float32Array; indices: Uint32Array; triangles: number; min: number[]; max: number[] };
-type Part = { name: string; stlPath: string; filament: number; mesh: Mesh };
+type Part = { name: string; stlPath: string; filament: number; mesh: Mesh; color?: string };
 export type Make3mfResult = {
   contract: typeof COUNTERPART_CONTRACT;
   path: string;
   objects: number;
   filaments: number;
-  parts: { name: string; stl_path: string; filament: number; triangles: number }[];
+  parts: { name: string; stl_path: string; filament: number; triangles: number; color?: string }[];
 };
 
 function fail(message: string): never { throw new Make3mfError(message); }
@@ -251,8 +252,30 @@ async function publish(outPath: string, bytes: Buffer): Promise<void> {
   }
 }
 
+/**
+ * The project's filament colours, filament 1 first, when the parts give one for every filament they use (#691): Bambu
+ * Studio and OrcaSlicer keep a project's colours in project_settings.config filament_colour, slice_stl keeps them per
+ * slot, and counterpart_part_meshes reads them back. Some colours but not all, or two for one filament, is refused.
+ */
+function filamentColours(parts: Part[]): string[] | undefined {
+  if (!parts.some(part => part.color)) return undefined;
+  const colours: string[] = [];
+  for (const part of parts) {
+    if (!part.color) fail(`Give every part a color, or none: "${part.name}" has none.`);
+    const known = colours[part.filament - 1];
+    if (known && known !== part.color) fail(`Filament ${part.filament} has two colours (${known} and ${part.color}); parts on one filament share its colour.`);
+    colours[part.filament - 1] = part.color;
+  }
+  const missing = Array.from(colours, (colour, index) => colour ? undefined : index + 1).filter(Boolean);
+  if (missing.length) fail(`No part uses filament ${missing.join(", ")}, so it has no colour; number the filaments from 1 without gaps.`);
+  return colours;
+}
+
 async function writeAssemblies(objects: Assembly[], outPath: string, application: string): Promise<void> {
   const zip = new JSZip();
+  const colours = filamentColours(objects.flatMap(object => object.parts));
+  // Only the colours: no process settings, so slice_stl still slices it with its own profiles.
+  if (colours) zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: colours }, null, 2));
   zip.file("[Content_Types].xml", CONTENT_TYPES);
   zip.file("_rels/.rels", RELATIONSHIPS);
   zip.file("3D/3dmodel.model", modelXml(objects, plateTransforms(objects), application));
@@ -271,7 +294,9 @@ export async function makeCounterpart3mf(args: Record<string, unknown>): Promise
     const label = `parts[${index}]`;
     if (!value || typeof value !== "object" || Array.isArray(value)) fail(`${label} must be an object with stl_path and name.`);
     const entry = value as Record<string, unknown>;
-    if (Object.keys(entry).some(key => !PART_KEYS.has(key))) fail(`${label} accepts only stl_path, name and filament.`);
+    if (Object.keys(entry).some(key => !PART_KEYS.has(key))) fail(`${label} accepts only stl_path, name, filament and color.`);
+    if (entry.color !== undefined && (typeof entry.color !== "string" || !/^#[0-9A-Fa-f]{6}$/.test(entry.color))) fail(`${label}.color must be a colour as #RRGGBB.`);
+    const color = typeof entry.color === "string" ? entry.color.toUpperCase() : undefined;
     const name = nonEmptyText(entry.name, `${label}.name`).trim();
     const stlPath = path.resolve(nonEmptyText(entry.stl_path, `${label}.stl_path`));
     if (path.extname(stlPath).toLowerCase() !== ".stl") fail(`${label}.stl_path must name an STL file.`);
@@ -280,7 +305,7 @@ export async function makeCounterpart3mf(args: Record<string, unknown>): Promise
     const mesh = await readMesh(await fs.realpath(stlPath).catch(() => fail(`${label}.stl_path does not exist.`)), `${label}.stl_path`);
     triangles += mesh.triangles;
     if (triangles > MAX_TOTAL_TRIANGLES) fail(`The parts have more than ${MAX_TOTAL_TRIANGLES} triangles in total; decimate them first.`);
-    parts.push({ name, stlPath, filament, mesh });
+    parts.push({ name, stlPath, filament, mesh, ...(color ? { color } : {}) });
   }
   await writeAssemblies([{ name: path.basename(outPath, path.extname(outPath)), plate: 1, parts }], outPath, "bambu-printer-mcp counterpart_make_3mf");
   return {
@@ -288,7 +313,7 @@ export async function makeCounterpart3mf(args: Record<string, unknown>): Promise
     path: outPath,
     objects: 1,
     filaments: Math.max(...parts.map(part => part.filament)),
-    parts: parts.map(part => ({ name: part.name, stl_path: part.stlPath, filament: part.filament, triangles: part.mesh.triangles })),
+    parts: parts.map(part => ({ name: part.name, stl_path: part.stlPath, filament: part.filament, triangles: part.mesh.triangles, ...(part.color ? { color: part.color } : {}) })),
   };
 }
 
@@ -349,14 +374,17 @@ function meshText(mesh: Mesh): string {
   return done().toString("utf8");
 }
 
-function setMetadata(block: string, key: string, value: string): string {
+function setMetadata(block: string, key: string, value: string, child?: { start: number; end: number }): string {
   const entry = `<metadata key="${key}" value="${xmlAttribute(value)}"/>`;
-  const existing = new RegExp(`<metadata\\s+key="${escapeRegExp(key)}"\\s+value="[^"]*"\\s*/>`);
-  if (existing.test(block)) return block.replace(existing, entry);
+  const existing = new RegExp(`<metadata\\s+key="${escapeRegExp(key)}"\\s+value="[^"]*"\\s*/>`, "g");
+  for (const match of block.matchAll(existing)) {
+    if (child && match.index >= child.start && match.index < child.end) continue;
+    return block.slice(0, match.index) + entry + block.slice(match.index + match[0].length);
+  }
   // A self-closing <part …/> opens up, so the metadata lands inside the part and not on its object.
   const empty = /^<((?:\w+:)?part)\b([^>]*?)\s*\/>$/.exec(block);
   if (empty) return `<${empty[1]}${empty[2]}>\n      ${entry}\n    </${empty[1]}>`;
-  return block.replace(/(<(?:\w+:)?part\b[^>]*>)/, `$1\n      ${entry}`);
+  return block.replace(/^<(?:\w+:)?(?:part|object)\b[^>]*>/, open => `${open}\n      ${entry}`);
 }
 
 /**
@@ -392,7 +420,9 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
       const parts: Part[] = [];
       for (const [at, part] of (entry.parts as Record<string, unknown>[]).entries()) {
         if (!isFilament(part?.filament)) fail(`objects[${index}].parts[${at}].filament must be from 1 to ${MAX_FILAMENT}.`);
-        parts.push({ name: text(part.name, "part name"), stlPath: "", filament: part.filament, mesh: await partMesh(part.stl, `objects[${index}].parts[${at}]`) });
+        const color = typeof part.color === "string" && /^#[0-9A-F]{6}$/.test(part.color) ? part.color : undefined;
+        if (part.color !== undefined && !color) fail(`objects[${index}].parts[${at}].color must be #RRGGBB.`);
+        parts.push({ name: text(part.name, "part name"), stlPath: "", filament: part.filament, mesh: await partMesh(part.stl, `objects[${index}].parts[${at}]`), ...(color ? { color } : {}) });
       }
       objects.push({ name: text(entry.name, "object name"), plate, parts });
     }
@@ -490,6 +520,7 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
   // A part given its own copy of a shared mesh: (object, model file, original part id) -> the copy's id, so a later edit
   // of the same part finds it.
   const copies = new Map<string, number>();
+  let studioProject: boolean | undefined;
   const partKey = (objectId: number, file: string, partId: number) => `${objectId}\n${file}\n${partId}`;
   const currentId = (objectId: number, file: string, partId: number) => copies.get(partKey(objectId, file, partId)) ?? partId;
   for (const [index, value] of project.edits.entries()) {
@@ -520,8 +551,18 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
       const settings = files.get(SETTINGS)!;
       const block = settingsObject(edit.object_id);
       const part = `  <part id="${id}" subtype="normal_part">\n      <metadata key="name" value="${xmlAttribute(name)}"/>\n      <metadata key="matrix" value="${IDENTITY_MATRIX}"/>\n      <metadata key="extruder" value="${edit.filament}"/>\n    </part>\n  `;
-      const end = block.text.lastIndexOf("</object>");
-      files.set(SETTINGS, settings.slice(0, block.start) + block.text.slice(0, end) + part + block.text.slice(end) + settings.slice(block.end));
+      let updated = block.text;
+      if (components.length === 1) {
+        // Adding a second volume would activate a stale extruder ignored on import.
+        // First restore the original part's inheritance from the object.
+        const original = elementById(updated, "part", components[0].id);
+        if (original && (studioProject ??= (await studioSettings(zip, root)).studioProject)) {
+          const inherited = original.text.replace(/<metadata\s+key="extruder"\s+value="[^"]*"\s*\/>/g, "");
+          updated = updated.slice(0, original.start) + inherited + updated.slice(original.end);
+        }
+      }
+      const end = updated.lastIndexOf("</object>");
+      files.set(SETTINGS, settings.slice(0, block.start) + updated.slice(0, end) + part + updated.slice(end) + settings.slice(block.end));
       changed.push(`added ${name} to object ${edit.object_id} (filament ${edit.filament})`);
     } else if (edit.op === "replace_part" || edit.op === "set_part") {
       if (!isId(edit.part_id)) fail(`edits[${index}].part_id is malformed.`);
@@ -584,7 +625,12 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
           declaredFilament(edit.filament, `edits[${index}].filament`);
           next = setMetadata(next, "extruder", String(edit.filament));
         }
-        const updated = block.text.slice(0, part.start) + next + block.text.slice(part.end);
+        let updated = block.text.slice(0, part.start) + next + block.text.slice(part.end);
+        // Studio reads a single-volume object's colour from the object itself.
+        // Keep the part in sync too, in case another part is added later.
+        if (edit.filament !== undefined && componentsOf(edit.object_id).length === 1) {
+          updated = setMetadata(updated, "extruder", String(edit.filament), { start: part.start, end: part.start + next.length });
+        }
         files.set(SETTINGS, settings.slice(0, block.start) + updated + settings.slice(block.end));
         changed.push(`set part ${edit.part_id} of object ${edit.object_id}:${edit.name !== undefined ? ` name ${edit.name}` : ""}${edit.filament !== undefined ? ` filament ${edit.filament}` : ""}`);
       }

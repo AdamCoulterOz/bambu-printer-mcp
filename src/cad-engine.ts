@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { CadRefusal, cadFailure } from "./cad/refusal.js";
 import { writeCadProject3mf } from "./counterpart/make-3mf.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
@@ -188,6 +189,7 @@ export class CadEngine {
       inputs: inputDirectories,
     });
     await fs.mkdir(path.join(job, "tmp"), { recursive: true, mode: 0o700 });
+    signal?.throwIfAborted();
     return this.system.run(
       sandbox.command,
       [
@@ -309,24 +311,16 @@ export class CadEngine {
       );
     }
     const job = await fs.mkdtemp(path.join(this.dataDir, "verify-"));
-    const request = path.join(job, "request.json");
-    await fs.writeFile(
-      request,
-      JSON.stringify({ output: job, home: os.homedir() }),
-      { mode: 0o600 },
-    );
-    const result = JSON.parse(
-      (
-        await this.confined(
-          "smoke",
-          request,
-          job,
-          [request],
-          180_000,
-          signal,
-        )
-      ).stdout,
-    );
+    let result;
+    try {
+      const request = path.join(job, "request.json");
+      await fs.writeFile(request, JSON.stringify({ output: job, home: os.homedir() }), { mode: 0o600 });
+      const smoke = await this.confined("smoke", request, job, [request], 180_000, signal);
+      result = JSON.parse(smoke.stdout);
+    } finally {
+      await fs.rm(job, { recursive: true, force: true });
+    }
+    signal?.throwIfAborted();
     if (
       result.build123d !== BUILD123D ||
       !result.watertight ||
@@ -415,7 +409,7 @@ export class CadEngine {
               error:
                 "Another CAD operation is running; this MCP re-checks its unchanged runtime by itself when that finishes. Ask again shortly.",
             };
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await delay(Math.min(500, Math.max(1, until - performance.now())), undefined, { signal: bounded });
         }
       }
     } catch (e) {
@@ -492,7 +486,9 @@ export class CadEngine {
       "worker.py",
       "geometry.py",
       "scan_touchup.py",
+      "scan_measure.py",
       "project3mf.py",
+      "purpose.py",
       "process.ts",
       "storage.ts",
       "serial.ts",
@@ -579,6 +575,7 @@ export class CadEngine {
       "inputs",
       "mode",
       "final",
+      "role",
     ]);
     const root = await this.allowedDirectory(args.output_dir);
     const name = plainName(args.name);
@@ -586,6 +583,11 @@ export class CadEngine {
       deadline = started + timeout;
     if (args.final !== undefined && typeof args.final !== "boolean")
       throw new Error("final must be a boolean.");
+    // What the run is for, on every receipt: the design itself, or a check part or reference export that must
+    // never become the person's model (scan-to-make #790 keeps the last valid run as a draft). Absent is design.
+    if (args.role !== undefined && args.role !== "design" && args.role !== "check")
+      throw new Error('role must be "design" or "check".');
+    const role = args.role === "check" ? "check" : "design";
     if (root.split(path.sep).includes(".cad-inputs"))
       throw new Error(
         "output_dir cannot be inside the reserved CAD input cache.",
@@ -712,9 +714,12 @@ export class CadEngine {
           JSON.stringify({ ...(previous as object), ...overrides }),
           { mode: 0o600 },
         );
+        // Not final until the engine has found it ready: an interrupted run never reads as selected.
         await atomicJson(resultManifest, {
           status: "pending",
-          final: args.final === true,
+          final: false,
+          ...(args.final === true ? { final_requested: true } : {}),
+          role,
           lineage_id: lineage,
         });
         try {
@@ -735,6 +740,7 @@ export class CadEngine {
             script,
             parameters,
             mode,
+            role,
             inputs: snapshots,
           };
           await fs.writeFile(request, JSON.stringify(base), { mode: 0o600 });
@@ -807,15 +813,42 @@ export class CadEngine {
           );
           const printed = built.stdout.trim();
           const project = await this.project3mf(job, name, snapshots);
+          // final is the designer's selection, and it no longer stands on its own word (scan-to-make #608): a solid
+          // design is selected only when the engine found it ready, its purpose evaluated on the design as used.
+          const blocked: string[] = Array.isArray(checked.purpose?.blocked) ? checked.purpose.blocked : [];
+          const refused: string[] | undefined =
+            args.final === true && role === "check"
+              ? ['A check run is never the design: run the design itself with role "design" to mark it final.']
+              : args.final === true && checked.ready === false
+              ? (Array.isArray(checked.purpose?.blocked) && checked.purpose.blocked.length ? checked.purpose.blocked : ["the engine did not find this design ready"])
+              : undefined;
           const result = {
             ...checked,
             ...project,
             // Beside the image paths, where the next step is decided.
-            next: "Read renders.perspective before the next cad_run or any other change: say what it shows is wrong against what you are making (the bought product you named, or the object in the photos), then fix that.",
+            next: refused
+              ? `Not selected as final, so it is not yet the model. To make it final: ${refused.slice(0, 3).join(" ")}${refused.length > 3 ? ` (and ${refused.length - 3} more in final_refused)` : ""} Then run again with final: true. Read renders.perspective and renders.use first.`
+              : "Read renders.perspective before the next cad_run or any other change: say what it shows is wrong against what you are making (the bought product you named, or the object in the photos), then fix that." +
+                (checked.purpose && checked.ready === false && Array.isArray(checked.purpose.blocked)
+                  ? ` Not ready yet, so final: true would be refused. To make it ready: ${checked.purpose.blocked.slice(0, 3).join(" ")}`
+                  : ""),
             // The script's own print() output: its words, not a measurement by this engine.
             ...(printed ? { printed: printed.length > 4000 ? printed.slice(0, 4000) + "\n[cut at 4000 characters; build.log has the rest]" : printed } : {}),
             status: "completed",
-            final: args.final === true,
+            final: args.final === true && !refused,
+            ...(refused ? { final_requested: true, final_refused: refused } : {}),
+            role,
+            // Why a valid run is not the final model, in plain sentences, for a client that keeps it as a draft.
+            ...(checked.valid === true && !(args.final === true && !refused)
+              ? {
+                  draft_reasons:
+                    role === "check"
+                      ? ["This is a check part or reference export, not the design."]
+                      : args.final === true
+                        ? ["It isn't ready, so the engine didn't mark it final.", ...refused!]
+                        : ["The designer didn't mark this run final.", ...(checked.ready === false ? blocked : [])],
+                }
+              : {}),
             completed_at: new Date().toISOString(),
             lineage_id: lineage,
             result_manifest: resultManifest,
@@ -844,6 +877,7 @@ export class CadEngine {
             status: "failed",
             final: false,
             final_requested: args.final === true,
+            role,
             lineage_id: lineage,
             message: e instanceof Error ? e.message : String(e),
             script,

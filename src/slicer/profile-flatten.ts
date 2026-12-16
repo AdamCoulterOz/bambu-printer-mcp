@@ -24,6 +24,7 @@
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
 
+import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -223,6 +224,25 @@ export async function resolveBblMachineProfile(
   return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
 }
 
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export async function resolveBblFilamentProfile(
+  profilesRoot: string,
+  filamentName: string
+): Promise<Record<string, unknown>> {
+  const index = await buildNameIndex(profilesRoot, 'BBL');
+  const entry = index.get(filamentName);
+  if (!entry) {
+    throw new Error(`Filament profile "${filamentName}" was not found in ${path.join(profilesRoot, 'BBL')}. Use the exact profile name, e.g. "Bambu PLA Basic @BBL X1C".${describeMalformed(index)}`);
+  }
+  if (entry.data["type"] !== "filament") {
+    throw new Error(`Profile "${filamentName}" is a ${String(entry.data["type"] ?? "non-filament")} profile, not a filament profile.`);
+  }
+  return flattenByName(filamentName, index);
+}
+
 /** Keys of an include template that describe the template, not the config. */
 const INCLUDE_METADATA_KEYS = new Set(["name", "type", "from", "instantiation", "inherits", "include", "setting_id"]);
 
@@ -306,6 +326,14 @@ function deriveNozzleVolumeType(
 
   const def = flat["default_nozzle_volume_type"];
   if (Array.isArray(def) && def.every((v) => typeof v === "string")) {
+    // Studio's H3C default lists nine dock capabilities (including a TPU285
+    // dock) for one extruder. Select Standard only for this stock rack;
+    // explicit project flow settings still go through the check above.
+    if (flat.printer_model === "Bambu Lab H3C" && inferExtruderCount(flat) === 1 &&
+        def.length === 9 && def.every((v, i) => v === (i === 7 ? "TPU285" : "Standard"))) {
+      flat.nozzle_volume_type = ["Standard"];
+      return;
+    }
     enforceMatchingNozzles(def);
     flat["nozzle_volume_type"] = [...def];
     return;
@@ -736,6 +764,8 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   normalizeForCli(processFlat, "process", opts.processLeaf);
   filamentFlats.forEach((f, i) => normalizeForCli(f, "filament", opts.filamentLeaves[i]));
   if (opts.filamentColours && opts.filamentColours.length !== filamentFlats.length) {
+    // More colours than slots is a design the loaded filaments can't print in its colours: said plainly (#858).
+    if (opts.filamentColours.length > filamentFlats.length) throw new FilamentSlotsError(opts.filamentColours.length, filamentFlats.length);
     throw new Error(
       `${opts.filamentColours.length} filament colours were supplied for ${filamentFlats.length} filament slots.`
     );

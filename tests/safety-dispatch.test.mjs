@@ -1,3 +1,4 @@
+import {freshH3c, job as h3cJob} from "./support/h3c.mjs";
 import {trackedMkdtemp} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -7,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import JSZip from "jszip";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 import { BambuNetworkBridge } from "../dist/bambu-network-bridge.js";
@@ -263,6 +264,118 @@ for (const route of ["legacy 3MF", "raw upload-and-print", "remote start"]) {
   });
 }
 
+test("H3C sends the checked plate and both AMS-3H representations to the root over LAN", async t => {
+  const status = freshH3c();
+  const file = await fixture(t, {
+    model: "h3c", material: "PLA;PLA", plateFilamentIds: [0, 1], gcode: h3cJob,
+    project: { filament_type: ["PLA", "PLA"], filament_colour: ["#FFFFFF", "#000000"] },
+  });
+  const options = { projectName: "rack", filePath: file, bambuModel: "h3c", nozzleDiameters: [0.4],
+    useAMS: true, amsSlots: [36, 28], timelapse: true };
+  const {printer, events} = isolatedPrinter(status);
+  const started = await printer.print3mf(host, status.serial, token, options);
+  const upload = events.find(e => e.action === "upload");
+  assert.match(upload.remote, /^\/checked-[^/]+\.3mf$/);
+  assert.deepEqual(upload.bytes, await fs.readFile(file));
+  const {print} = events.find(e => e.action === "publish").payload;
+  assert.equal(print.command, "project_file");
+  assert.equal(print.url, "ftp://" + upload.remote.slice(1));
+  assert.equal(print.param, "Metadata/plate_1.gcode");
+  assert.equal(print.timelapse, true);
+  assert.equal(print.nozzle_offset_cali, 0);
+  assert.deepEqual(print.ams_mapping, [36, 28]);
+  assert.deepEqual(print.ams_mapping2, [{ams_id: 32, slot_id: 8}, {ams_id: 32, slot_id: 0}]);
+
+  // H3C reports the extracted plate and keeps the project name in subtask_name.
+  const commands = [];
+  await printer.pauseJob(host, status.serial, token, async () => commands.push("pause"));
+  Object.assign(status.raw, {gcode_state: "PAUSE", subtask_name: started.subtaskName, gcode_file: "/data/Metadata/plate_1.gcode"});
+  const resumed = await printer.resumeJob(host, status.serial, token, async (active, recheck) => {
+    await recheck();
+    active();
+    commands.push("resume");
+  });
+  assert.equal(resumed.bytesVerified, true);
+  await printer.cancelJob(host, status.serial, token, async () => { commands.push("stop"); return {status: "success"}; });
+  assert.deepEqual(commands, ["pause", "resume", "stop"]);
+  await assert.rejects(printer.resumeJob(host, status.serial, token), /inspected|cancelled/);
+
+  for (const change of [{autoOffsetCali: 1}, {autoOffsetCali: 2}, {useAMS: false}, {amsSlots: [8, 0]}, {amsSlots: [36, 36]}, {amsSlots: [36, 254]}]) {
+    const rejected = isolatedPrinter(freshH3c());
+    await assert.rejects(rejected.printer.print3mf(host, status.serial, token, {...options, ...change}), /H3C|AMS-3H/);
+    assertNoDispatch(rejected.events);
+  }
+});
+
+test("H3C never accepts a conventional AMS write or stale P1S project", async t => {
+  const {printer, events} = isolatedPrinter(freshH3c());
+  const filePath = await fixture(t);
+  await assert.rejects(printer.print3mf(host, "32XTEST", token, {
+    projectName: "wrong", filePath, bambuModel: "p1s", nozzleDiameters: [0.4], useAMS: false,
+  }), /model|identity|match/i);
+  await assert.rejects(printer.rereadAmsRfid(host, "32XTEST", token, 0, 0), /AMS-3H/);
+  await assert.rejects(printer.setAmsDrying(host, "32XTEST", token, "start", 0), /AMS-3H/);
+  await assert.rejects(printer.setAmsSlot(host, "32XTEST", token, {}), /AMS-3H/);
+  assertNoDispatch(events);
+});
+
+// The P3C is recognised in status only (src/safety/status-only-models.ts). Synthetic fresh reports: its model id N11
+// and serial prefix 331 come from Bambu Studio's resources/printers/N11.json, not from a captured P3C report.
+const p3cStatus = (raw = {}) => safetyStatus({ model: "p3c", model_id: "N11", ...raw });
+const P3C_REFUSAL = /Bambu Lab P3C.*status only.*nothing was sent/i;
+
+for (const route of ["legacy 3MF", "raw upload-and-print", "remote start"]) {
+  test(`${route} refuses a fresh P3C report at the live check, before upload or dispatch`, async (t) => {
+    const file = await fixture(t, { raw: route !== "legacy 3MF" });
+    const { printer, events } = isolatedPrinter(p3cStatus());
+    printer.ftpDownload = async (_host, _token, _remote, destination) => fs.copyFile(file, destination);
+    const print = route === "legacy 3MF"
+      ? printer.print3mf(host, serial, token, { projectName: "p3c", filePath: file, bambuModel: "p1s", nozzleDiameters: [0.4], useAMS: false })
+      : route === "raw upload-and-print"
+        ? printer.uploadFile(host, serial, token, file, "p3c.gcode", true, "p1s")
+        : printer.startJob(host, serial, token, "p3c.gcode", "p1s");
+    await assert.rejects(print, P3C_REFUSAL);
+    assert.ok(events.some(({ action }) => action === "status"), "refused at the fresh identity check");
+    assertNoDispatch(events);
+  });
+}
+
+test("manual heating refuses a fresh P3C report before publishing, and heater-off is still sent", async () => {
+  for (const [component, target, material] of [["nozzle", 220, "PLA"], ["bed", 60, undefined]]) {
+    const { printer, events } = isolatedPrinter(p3cStatus());
+    await assert.rejects(printer.setTemperature(host, serial, token, component, target, "p1s", material, 0.4), P3C_REFUSAL);
+    assertNoDispatch(events);
+  }
+  for (const component of ["nozzle", "bed"]) {
+    const { printer, events } = isolatedPrinter(p3cStatus());
+    const result = await printer.setTemperature(host, serial, token, component, 0);
+    assert.equal(result.status, "success");
+    assert.match(JSON.stringify(events.find(({ action }) => action === "publish").payload), component === "nozzle" ? /M104 S0/ : /M140 S0/);
+  }
+});
+
+test("an upload without printing refuses a printable file on a fresh P3C report before uploading", async (t) => {
+  const file = await fixture(t, { raw: true });
+  const { printer, events } = isolatedPrinter(p3cStatus());
+  await assert.rejects(printer.uploadFile(host, serial, token, file, "p3c.gcode", false, "p1s"), P3C_REFUSAL);
+  assertNoDispatch(events);
+});
+
+test("stop on a P3C needs no identity check", async () => {
+  const { printer, events } = isolatedPrinter(p3cStatus());
+  let stopped = 0;
+  await printer.cancelJob(host, serial, token, async () => { stopped++; return { status: "success" }; });
+  assert.equal(stopped, 1);
+  assert.deepEqual(events.filter(({ action }) => action === "status"), [], "stop never waits on a fresh identity read");
+});
+
+test("clearing errors on a P3C refuses before the prompt and sends nothing", async () => {
+  const { printer, events, prompts } = isolatedPrinter(p3cStatus({ print_error: 1234 }));
+  await assert.rejects(printer.clearHmsErrors(host, serial, token), P3C_REFUSAL);
+  assert.deepEqual(prompts, [], "nobody is asked to confirm a clear that cannot be sent");
+  assertNoDispatch(events);
+});
+
 test("remote start refuses an artifact that cannot be downloaded for inspection", async () => {
   const { printer, events } = isolatedPrinter();
   printer.ftpDownload = async () => { throw new Error("remote artifact unavailable for inspection"); };
@@ -321,6 +434,17 @@ async function pausedJob(t, { confirm = async () => true, resumeStateDir } = {})
   };
   return job;
 }
+
+test("resume refuses a paused job once the fresh report identifies a P3C, before re-reading or publishing", async (t) => {
+  const job = await pausedJob(t);
+  job.printer.getSafetyStatus = async () => {
+    job.events.push({ action: "status" });
+    return p3cStatus(job.report);
+  };
+  await assert.rejects(job.printer.resumeJob(host, serial, token), P3C_REFUSAL);
+  assert.deepEqual(job.published(), [], "no resume command is sent");
+  assert.deepEqual(job.prompts, []);
+});
 
 /** Record the job as a plug-in route placed it, with a file the printer cannot give back: that resume still asks a person. */
 function unverified(job) {
@@ -1257,14 +1381,17 @@ test("hardware errors cannot be cleared without human confirmation", async () =>
 test("cleared hardware codes are returned and acknowledged again before printing", async (t) => {
   const file = await fixture(t);
   const { printer, events } = isolatedPrinter(safetyStatus({ print_error: 123, hms: [] }));
+  printer.getSafetyStatus = async () => events.some(event => event.action === "publish")
+    ? safetyStatus() : safetyStatus({ print_error: 123 });
   const cleared = await printer.clearHmsErrors(host, serial, token);
+  assert.equal(cleared.status, "success");
   assert.deepEqual(cleared.cleared_codes, ["print_error:123"]);
   events.length = 0;
   printer.getSafetyStatus = async () => safetyStatus();
   const prompts = [];
   printer.confirm = async message => { prompts.push(message); return false; };
   await assert.rejects(printer.print3mf(host, serial, token, { projectName: "confirm", filePath: file, bambuModel: "p1s", useAMS: false }), /confirmation.*declined/i);
-  assert.match(prompts[0], /Previously cleared hardware codes: print_error:123/);
+  assert.match(prompts[0], /Hardware codes submitted for clearing: print_error:123/);
   assertNoDispatch(events);
 });
 
@@ -1317,10 +1444,13 @@ test("clearing never records a hidden notice, and clear prompts show Bambu's HMS
   const prompts = [];
   const printer = new BambuImplementation(async message => { prompts.push(message); return true; });
   printer.getSafetyStatus = async () => x2d({ hms: [{ attr: 83887616, code: 131184 }, { attr: 1, code: 0x20001 }] });
-  printer.getPrinter = async () => ({ publish: async () => {} });
+  printer.getPrinter = async () => ({ publish: async () => {
+    printer.getSafetyStatus = async () => x2d({ hms: [{ attr: 83887616, code: 131184 }] });
+  } });
   const cleared = await printer.clearHmsErrors(host, "20PTEST", token);
-  assert.deepEqual(cleared.cleared_codes, ["hms:1:131073", "print_error:0"], "the hidden camera entry is not an error to clear");
-  assert.match(prompts[0], /HMS 0000-0001-0002-0001, print_error:0\?/);
+  assert.equal(cleared.status, "success");
+  assert.deepEqual(cleared.cleared_codes, ["hms:1:131073"], "the hidden camera entry is not an error to clear");
+  assert.match(prompts[0], /HMS 0000-0001-0002-0001\?/);
   assert.doesNotMatch(prompts[0], /0500-0600-0002-0070|83887616/);
 });
 
@@ -1352,7 +1482,7 @@ for (const failure of ["confirmation recheck", "upload", "dispatch recheck", "pu
     printer.ftpUpload = upload; printer.getPrinter = getPrinter;
     await printer.print3mf(host, serial, token, options);
     assert.equal(prompts.length, 2, "retry must require a new physical acknowledgment even in headless mode");
-    assert.ok(prompts.every(message => message.includes("Previously cleared hardware codes: print_error:123")));
+    assert.ok(prompts.every(message => message.includes("Hardware codes submitted for clearing: print_error:123")));
     await printer.print3mf(host, serial, token, options);
     assert.equal(prompts.length, 2, "a successful checked dispatch consumes the acknowledged codes");
   });
@@ -1388,7 +1518,7 @@ const optionFields = (print, keys) => Object.fromEntries(keys.map((key) => [key,
 
 for (const [label, useConf] of [["David's saved Studio options", true], ["no Studio config", false]]) {
   test(`P1S project_file over MQTT sends Bambu Studio's options with ${label}`, async (t) => {
-    if (useConf) withStudioConf(t, await davidStudioConf(t));
+    withStudioConf(t, useConf ? await davidStudioConf(t) : "");
     const legacy = await fixture(t);
     const file = legacy.replace(/\.gcode\.3mf$/, ".3mf");
     await fs.copyFile(legacy, file);
@@ -1511,4 +1641,44 @@ test("a flush before any filament is active is checked against the plate's own f
   // A plate that does print the PLA keeps the PLA limit on that flush.
   await assert.rejects(inspectPrintFile(await fixture(t, { ...x2d, plateFilamentIds: [0, 1] }), { model: "x2d" }),
     /PLA nozzle temperature 270 C exceeds the independent 260 C material policy limit/);
+});
+
+test("cancelling during FTPS never sends the print command", async t => {
+  const file = await fixture(t);
+  const { printer, events } = isolatedPrinter();
+  const controller = new AbortController();
+  printer.ftpUpload = async () => { controller.abort(); };
+  await assert.rejects(printer.print3mf(host, serial, token, { projectName: "cancel", filePath: file, bambuModel: "p1s", useAMS: false, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(events.filter(({ action }) => action === "publish"), []);
+});
+
+test("a non-printable upload also checks the reported model before transferring bytes", async t => {
+  const file = path.join(path.dirname(await fixture(t, {raw:true})), "notes.txt");
+  await fs.writeFile(file, "notes");
+  const {printer, events} = isolatedPrinter(p3cStatus());
+  await assert.rejects(printer.uploadFile(host, "ZZZTEST", token, file, "notes.txt", false, "p1s"), P3C_REFUSAL);
+  assert.deepEqual(events.map(event => event.action), ["status"]);
+  await assert.rejects(printer.uploadFile(host, "331TEST", token, file, "notes.txt", false, "p1s"), /P3C.*status only/i);
+  await assert.rejects(printer.setAmsSlot(host, "331TEST", token, {}), /P3C.*status only/i);
+  assert.equal(events.length, 1);
+});
+
+test("an unfamiliar serial reporting N11 cannot change accessories, pause or delete files", async () => {
+  const { printer, events } = isolatedPrinter(p3cStatus());
+  const target = [host, "ZZZTEST", token];
+  printer.ftpDelete = async () => { events.push({action:"delete"}); };
+  const writes = [
+    () => printer.pauseJob(...target),
+    () => printer.setPrintSpeed(...target, "standard"),
+    () => printer.setAirductMode(...target, "cooling"),
+    () => printer.rereadAmsRfid(...target, 0, 0),
+    () => printer.setFanSpeed(...target, "part", 40),
+    () => printer.setLight(...target, "chamber_light", "on"),
+    () => printer.skipObjects(...target, [1]),
+    () => printer.setAmsDrying(...target, "start", 0),
+    () => printer.deleteFile(...target, "example.3mf", true, "p1s"),
+  ];
+  for (const write of writes) await assert.rejects(write(), P3C_REFUSAL);
+  assert.deepEqual(events.map(event => event.action), writes.map(() => "status"));
 });

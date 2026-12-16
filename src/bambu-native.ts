@@ -6,6 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrinterRefusal, REFUSAL_CODES, type RefusalCode } from "./refusal.js";
 
+const BAMBU_NATIVE_SIGNED_ERROR_MESSAGE =
+  "Bambu's networking plug-in refused to sign the local command (result=-26, BAMBU_NETWORK_SIGNED_ERROR) because the locally built native helper is not signed by Bambu Lab. " +
+  "The command was not sent to the printer. On macOS, native printing requires LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while LAN Only Mode is on). " +
+  'To keep Bambu Cloud and Handy active, send the sliced 3MF from Bambu Studio or Bambu Connect (connection_mode: "bambu_connect") instead.';
+
 export type BambuNativePrintOptions = {
   host: string;
   serial: string;
@@ -142,13 +147,13 @@ export const BAMBU_NATIVE_PLUGIN_LIBRARIES = ["libbambu_networking.so", "libBamb
 
 /**
  * The pinned Linux plug-in build whose PrintParams layout matches the helper
- * (Bambu Studio v02.09.01.70, network agent 02.09.01.54). The setup installs
+ * (Bambu Studio v02.09.02.62, network agent 02.09.02.50). The setup installs
  * exactly these files and the server refuses anything else.
  */
 export const BAMBU_NATIVE_PINNED_PLUGIN = Object.freeze({
-  version: "02.09.01.54",
+  version: "02.09.02.50",
   sha256: Object.freeze({
-    "libbambu_networking.so": "a3d3fb6e6568cbf62a81c88248f4ddfee90ecaa47685d5156ada411271aa5ad3",
+    "libbambu_networking.so": "45321484b612e493296c92236062fec2326c3d4a92cc3d089df26a685fe0eadb",
     "libBambuSource.so": "4e05f16fa02740fd12f0040b9efc3e70d43446c7a1a877c6a3926ef0758ca7db",
   } as Record<(typeof BAMBU_NATIVE_PLUGIN_LIBRARIES)[number], string>),
 });
@@ -916,6 +921,9 @@ export async function sendCommandWithBambuNative(options: BambuNativeControlOpti
     execution
   );
   if (result.resultCode !== 0) {
+    if (result.updates.includes("native_command result=-26")) {
+      throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+    }
     const detail = [
       ...result.updates,
       ...(result.stderr ? [result.stderr.trim()] : []),
@@ -1008,7 +1016,16 @@ export async function printWithBambuNative(
     if (result.authorizedAttempts > 0 && !explicitRejection) {
       throw new NativeOperationError("Bambu native print dispatch is uncertain: the printer may have accepted this job before the helper exited. Check printer status and the job name before retrying; do not automatically resend it.", result.diagnostics);
     }
-    throw new NativeOperationError(`Bambu native local print failed (${result.resultCode}). Check printer status and the job before retrying; do not automatically resend.`, result.diagnostics);
+    if (result.updates.includes("native_print result=-26")) {
+      throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+    }
+    const detail = [
+      ...result.updates,
+      ...(result.stderr ? [result.stderr.trim()] : []),
+    ]
+      .filter((line) => line.startsWith("native_error=") || line.startsWith("native_print result=") || line.startsWith("local MQTT connection"))
+      .join("; ");
+    throw new NativeOperationError(`Bambu native local print failed (${result.resultCode})${detail ? `: ${detail}` : ""}. Check printer status and the job before retrying; do not automatically resend.`, result.diagnostics);
   }
   const receipts = result.latestReceiptCodes;
   // A successful exit alone is not a dispatch receipt. A retry may emit a
@@ -1068,6 +1085,9 @@ export async function uploadWithBambuNative(
     execution
   );
   if (result.resultCode !== 0) {
+    if (result.updates.includes("native_upload result=-26")) {
+      throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+    }
     const detail = [
       ...result.updates,
       ...(result.stderr ? [result.stderr.trim()] : []),

@@ -82,6 +82,7 @@ export const TOOL_ANNOTATIONS = {
     get_slice_settings: LOCAL_OUTPUT, // a 3MF's settings are extracted to a fixed file in the temporary directory
     counterpart_printer_info: READ_LOCAL, // configuration and capabilities; sends nothing to the printer
     counterpart_self_check: READ_LOCAL, // loads this install's own modules; sends nothing to the printer
+    counterpart_diagnostics: READ_LOCAL, // reads this server's own logs and settings, redacted; sends nothing to the printer
     counterpart_setup_fields: READ_LOCAL, // the settings this server reads; no configured values
     // Local outputs in the server's temporary directory
     extend_stl_base: LOCAL_OUTPUT,
@@ -95,6 +96,8 @@ export const TOOL_ANNOTATIONS = {
     slice_with_template: hints(false, true, false, true),
     // New 3MF at a caller-chosen path; never overwrites, so a repeat fails and changes nothing.
     counterpart_make_3mf: hints(false, false, true, false),
+    // A new folder of STLs each call, inside a caller-chosen folder; never overwrites.
+    counterpart_part_meshes: hints(false, false, false, false),
     // Copies into the template registry, replacing a template of the same name.
     save_template: hints(false, true, true, false),
     // Replaces BAMBU_DEFAULT_CONNECTION_MODE/TYPE in .env and in this process.
@@ -119,6 +122,7 @@ export const TOOL_ANNOTATIONS = {
     set_fan_speed: SET_PRINTER,
     set_light: SET_PRINTER,
     set_ams_drying: SET_PRINTER,
+    set_ams_slot: hints(false, true, true, true), // overwrites the slot's stored filament metadata; clear resets it
     reread_ams_rfid: hints(false, false, false, true), // moves AMS filament on every call
     // Replaces stored AMS metadata or the calibration selection on an X2D.
     x2d_native_control: hints(false, true, true, true),

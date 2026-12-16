@@ -1,18 +1,31 @@
 import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.js";
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
 import { type FreshPrinterStatusOptions } from "../safety/printer-state.js";
+import { type AmsSlotRequest } from "../ams-slot.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
+import { type RackDryingOptions } from "../ams-3h.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
+import { BambuClient } from "bambu-node";
 /**
+ * Ensure MQTT command `sequence_id` fields are serialized as strings even if
+ * `bambu-node`'s postinstall patch was skipped (for example under Bun or pnpm 10+
+ * lifecycle script restrictions). P2S firmware 01.03.00.00 silently ignores
+ * numeric sequence IDs (#182).
+ */
+export declare function normalizeMqttSequenceIds<T>(payload: T): T;
+/**
+ * Actionable hint appended when a direct FTPS upload is refused with 553.
  * X1C firmware 01.12.00.00 was seen refusing every FTPS STOR with
  * "553 Could not create file." (card ready and writable, Developer Mode on)
- * while Bambu Studio's networking plug-in still printed. Name that route.
+ * while Bambu Studio's networking plug-in still printed. On other models,
+ * 553 usually means the SD card or USB drive is not mounted for writing yet.
  */
 export declare function ftpsRefusalHint(error: unknown, model: string | undefined): string;
 export declare function assertDirectPrintSupported(model: string | undefined, serial?: string): void;
 interface BambuPrintOptionsInternal {
     /** Bytes sent to the printer so far over FTPS, and the file's size (LAN route). */
     onUploadProgress?: (sent: number, total: number) => void;
+    signal?: AbortSignal;
     projectName: string;
     filePath: string;
     bambuModel?: string;
@@ -56,6 +69,28 @@ export declare class PrinterMqttConnectionError extends Error {
     readonly diagnostics: PrinterMqttConnectionDiagnostics;
     constructor(diagnostics: PrinterMqttConnectionDiagnostics, safetyStage?: PrinterMqttSafetyStage | undefined);
     withSafetyStage(stage: PrinterMqttSafetyStage): PrinterMqttConnectionError;
+}
+export declare class TolerantBambuClient extends BambuClient {
+    publish(message: string | object): Promise<void>;
+    /**
+     * H2D-class firmware streams push status immediately after subscribe, but
+     * never answers bambu-node's initial get_version round-trip. Avoid treating
+     * that missing ACK as a failed connection.
+     */
+    protected onConnect(): Promise<void>;
+    /**
+     * H2-series printers don't respond to get_version with module info.
+     * Infer model from serial number prefix so downstream code (Job, status
+     * parsing, etc.) has a valid printerModel instead of undefined.
+     */
+    private inferModelFromSerial;
+    /**
+     * Override bambu-node's MQTT connect to pass a client cert+key for mTLS.
+     * Post-Jan-2025 H2D firmware rejects TLS handshakes without a valid Bambu-
+     * issued client certificate. Options mirror the upstream implementation
+     * plus `cert`/`key` when creds are available.
+     */
+    connect(): Promise<[void]>;
 }
 /** A merged MQTT report and when it last arrived (ms since epoch). */
 export type ProgressReport = {
@@ -147,6 +182,9 @@ export declare class BambuImplementation {
     observeReport(host: string, serial: string, raw: Record<string, any> | undefined): void;
     private validateLoadedGcodeState;
     private resolveProjectFileMetadata;
+    /** Never send accessory changes to an unverified model, even with stale saved settings. */
+    verifyControlTarget(host: string, serial: string, token: string, conventionalAms?: boolean): Promise<void>;
+    private controlPrinter;
     /** Safety reads never use the display cache or configured-serial model inference. */
     getSafetyStatus(host: string, serial: string, token: string, options?: FreshPrinterStatusOptions): Promise<any>;
     /**
@@ -222,17 +260,29 @@ export declare class BambuImplementation {
     }>;
     /** Publishes one validated print command over the direct MQTT connection (the AMS drying controller's unsigned route). */
     publishPrintCommand(host: string, serial: string, token: string, command: Record<string, unknown>): Promise<void>;
-    setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number): Promise<any>;
+    /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
+    private setRackDrying;
+    setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number, options?: RackDryingOptions): Promise<any>;
+    /**
+     * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
+     * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     */
+    setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options?: {
+        readBackMs?: number;
+        readBackIntervalMs?: number;
+    }): Promise<any>;
     skipObjects(host: string, serial: string, token: string, objectIds: number[]): Promise<{
         status: string;
         message: string;
         object_ids: number[];
     }>;
-    getFiles(host: string, serial: string, token: string): Promise<{
+    getFiles(host: string, serial: string, token: string, model?: string): Promise<{
+        missingDirectories?: string[] | undefined;
         files: string[];
         directories: Record<string, string[]>;
     }>;
-    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void, inspectedSha256?: string) => Promise<void>): Promise<{
+    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void, inspectedSha256?: string) => Promise<void>, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         remotePath: string;
@@ -255,7 +305,7 @@ export declare class BambuImplementation {
      * command; PREPARE/SLICING/RUNNING means it started. Attach before publishing.
      */
     private watchDispatch;
-    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string): Promise<{
+    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         printRequested: boolean;
@@ -287,7 +337,7 @@ export declare class BambuImplementation {
      *     [16..16+payloadSize] JPEG (FF D8 ... FF D9)
      *
      * Verified models per upstream docs: A1, A1 mini, P1S, P1P. X1/X1C/X1E
-     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/X2D
+     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/H3C/X2D
      * use the same RTSP path.
      *
      * Read-only; no confirm gate. Default 8s timeout for cold-start latency.
@@ -310,7 +360,7 @@ export declare class BambuImplementation {
     cameraStreamStop(host: string, serial: string): {
         status: string;
     };
-    cameraSnapshot(host: string, _serial: string, token: string, options?: {
+    cameraSnapshot(host: string, serial: string, token: string, options?: {
         savePath?: string;
         capturedAfter?: string;
         timeoutMs?: number;
@@ -379,9 +429,10 @@ export declare class BambuImplementation {
      *
      * Only the printer-managed directories (cache/, timelapse/, logs/) are
      * accepted as parents to avoid letting an agent wander further into the
-     * filesystem than expected.
+     * filesystem than expected. On printers that store files at the FTP root,
+     * "/<name>" (as list_printer_files reports it) names a file there.
      */
-    deleteFile(host: string, _serial: string, token: string, filename: string, confirm: unknown): Promise<{
+    deleteFile(host: string, serial: string, token: string, filename: string, confirm: unknown, model?: string): Promise<{
         status: string;
         deleted: boolean;
         remotePath: string;
@@ -399,6 +450,12 @@ export declare class BambuImplementation {
      * again, resulting in e.g. /cache/cache/file.3mf).
      */
     private ftpUpload;
+    /**
+     * Create /cache on the printer's drive only when a fresh root listing confirms
+     * no cache entry exists. If /cache already exists (or the root cannot be listed),
+     * rethrow the original error so real permission or firmware refusals stay intact.
+     */
+    private createMissingCacheDir;
     private waitForTlsSession;
     disconnectAll(): Promise<void>;
 }

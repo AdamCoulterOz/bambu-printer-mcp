@@ -12,7 +12,7 @@ import {CameraStreams} from '../dist/printers/camera-stream.js';
 import {openTcpCameraSource, openRtspCameraSource, mjpegParser} from '../dist/printers/camera-sources.js';
 import {BambuImplementation} from '../dist/printers/bambu.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
-import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+import {StdioClientTransport} from './support/stdio.mjs';
 
 const picture = value => sharp({create: {width: 640, height: 360, channels: 3, background: {r:value,g:value,b:value}}}).jpeg().toBuffer();
 const until = async check => { for(let i=0;i<400;i++){if(await check())return;await new Promise(r=>setTimeout(r,5));}throw Error('timed out'); };
@@ -109,6 +109,39 @@ test('RTSP source keeps one process for several frames, and stop kills that proc
   const frames=[],source=openRtspCameraSource('dummy','private-token',1,{onFrame:b=>frames.push(b),onError:e=>assert.fail(e.message),onEnd(){}},script);t.after(()=>source.close());
   await until(()=>frames.length>=3);assert.deepEqual(frames[0],jpeg);
   const pid=Number(fs.readFileSync(pidfile));source.close();await until(()=>{try{process.kill(pid,0);return false}catch{return true}});
+});
+
+test('RTSPS retries an unsupported FFmpeg option once for a stream and a snapshot', async t => {
+  const dir = trackedMkdtempSync(path.join(os.tmpdir(), 'camera-rtsp-option-'));
+  const jpeg = await picture(70);
+  const script = path.join(dir, 'ffmpeg');
+  const attempts = path.join(dir, 'attempts');
+  fs.writeFileSync(script, `#!${process.execPath}
+const fs = require('fs');
+const flag = process.argv.includes('-tls_verify');
+fs.appendFileSync(${JSON.stringify(attempts)}, flag ? '1' : '0');
+if (flag) {
+  process.stderr.write('Option tls_');
+  setTimeout(() => {
+    process.stderr.write('verify not found.\\n');
+    process.exit(1);
+  }, 15);
+  return;
+}
+const jpeg = Buffer.from('${jpeg.toString('base64')}', 'base64');
+if (process.argv.at(-1) === 'pipe:1') process.stdout.write(jpeg);
+else fs.writeFileSync(process.argv.at(-1), jpeg);
+`, {mode: 0o755});
+  const printer = new BambuImplementation();
+  assert.deepEqual(await printer.fetchRtspCameraFrame('dummy', 'dummy', 5000, script), jpeg);
+  const frames = [];
+  const source = openRtspCameraSource('dummy', 'dummy', 1, {
+    onFrame: bytes => frames.push(bytes), onError: assert.fail, onEnd() {},
+  }, script);
+  t.after(() => source.close());
+  await until(() => frames.length === 1);
+  assert.deepEqual(frames[0], jpeg);
+  assert.equal(fs.readFileSync(attempts, 'utf8'), '1010');
 });
 
 test('MJPEG parser bounds an unterminated image and splits arbitrary chunks',async()=>{

@@ -212,9 +212,13 @@ test("actual MCP owner shares its Bambu connection store and routes both confirm
   const published = [], cleaned = {printer: 0, camera: 0, login: 0, bridge: 0, fusion: 0, exit: 0};
   const raw = {model: "p1s", gcode_state: "IDLE", nozzle_diameter: "0.4", print_error: 123, hms: [], subtask_name: "test-fixture"};
   const printer = {data: raw, config: {serialNumber: "01PTESTHTTP"}, publish: async value => { published.push(value); }, disconnect: async () => { cleaned.printer++; }};
-  store.printers.set("127.0.0.1-01PTESTHTTP-TEST", printer);
-  store.reportSnapshots.set("127.0.0.1-01PTESTHTTP-TEST", raw);
-  store.reportTimes.set("127.0.0.1-01PTESTHTTP-TEST", Date.now());
+  const {getPrinterKey} = await import("../dist/printers/bambu-connections.js");
+  const key = getPrinterKey("127.0.0.1", "01PTESTHTTP", "TEST");
+  store.printers.set(key, printer);
+  // A held connection, as connectOnce leaves it: shutdown retires it, which disconnects the client.
+  store.connections.set(key, {ready: Promise.resolve(printer), retire: async () => { store.printers.delete(key); store.connections.delete(key); await printer.disconnect(); }});
+  store.updateReportSnapshot(key, raw);
+  store.reportTimes.set(key, Date.now());
   // Only fresh vendor telemetry is synthetic; clearHmsErrors and its actual confirmation callback execute unchanged.
   backend.getSafetyStatus = async (_host, serial) => ({connected: true, model: "p1s", status: "IDLE", serial, raw, observation: {source: "mqtt", receivedAt: Date.now(), requestedAt: Date.now() - 1, identitySource: "report"}});
   t.mock.method(backend.cameraStreams, "stopAll", () => { cleaned.camera++; });
@@ -410,6 +414,8 @@ accountManager.cancelInteractiveLogin = () => record("login");
 test("wire IDs 0 and empty string cancel real Bambu operations, permit safe reuse and do not alter server elicitation ID 0", {timeout: 10_000}, async t => {
   const {BambuImplementation} = await import("../dist/printers/bambu.js");
   const backend = new BambuImplementation(), events = [], entries = new Map(), gates = new Map(), settled = new Map();
+  // The synthetic serials are not real printers; only the connection step matters here.
+  t.mock.method(backend, "verifyControlTarget", async () => {});
   t.mock.method(backend, "getPrinter", async (_host, serial) => {
     entries.get(serial)?.resolve(); await gates.get(serial)?.promise;
     return {publish: async () => { events.push(serial); }};

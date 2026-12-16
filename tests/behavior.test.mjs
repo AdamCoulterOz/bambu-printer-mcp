@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import JSZip from "jszip";
 import { bridgeAmsMapping2Entry, cloudAmsMapping2Entry, cloudAmsMappingValue, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue } from "../dist/ams-mapping.js";
@@ -43,7 +43,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SERVER_ENTRY = path.join(REPO_ROOT, "dist", "index.js");
 const SAMPLE_STL = path.join(REPO_ROOT, "test", "sample_cube.stl");
-const EXPECTED_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "x2d"];
+const EXPECTED_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "h3c", "x2d"];
 
 async function writeSliced3mfFixture({
   name = "h2-project-filament",
@@ -303,7 +303,7 @@ test("X2D public task and AMS tools dispatch through the native helper, includin
 
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getStatus = async () => ({connected:true,status:"IDLE"});`)}`, SERVER_ENTRY],
+    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getSafetyStatus = async () => ({model:"x2d"}); BambuImplementation.prototype.getStatus = async () => ({connected:true,status:"IDLE"});`)}`, SERVER_ENTRY],
     env: {
       ...process.env,
       MCP_TRANSPORT: "stdio",
@@ -452,7 +452,7 @@ test("native upload forwards helper progress before returning the final result",
   fs.writeFileSync(uploadPath, "upload fixture");
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [SERVER_ENTRY],
+    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getSafetyStatus = async () => ({model:"x2d"});`)}`, SERVER_ENTRY],
     env: {
       ...process.env,
       MCP_TRANSPORT: "stdio",
@@ -710,6 +710,23 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
     `Error must reject invalid model, got: ${badModelError}`
   );
 
+  // --- The P3C is recognised in printer status only, so it is not a bambu_model value ---
+  const statusOnlyResult = await client.callTool({
+    name: "print_3mf",
+    arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "p3c" },
+  });
+  assert.equal(statusOnlyResult.isError, true, "print_3mf with the status-only P3C must error");
+  assert.match(statusOnlyResult.content?.[0]?.text || "", /P3C in printer status only/);
+
+  for (const connection_mode of ["bambu_network", "bambu_native", "bambu_connect"]) {
+    const unsupported = await client.callTool({
+      name: "print_3mf",
+      arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "h3c", connection_mode },
+    });
+    assert.equal(unsupported.isError, true);
+    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps/);
+  }
+
   // --- Runtime validation: every valid model, including H2C, passes model validation ---
   for (const bambuModel of EXPECTED_BAMBU_MODELS) {
     const validModelResult = await client.callTool({
@@ -727,9 +744,7 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
 
 test("printer status maps the Bambu Studio N6 model id to X2D", async () => {
   const bambu = new BambuImplementation();
-  bambu.printerStore = {
-    waitForInitialReport: async () => ({ gcode_state: "IDLE", model_id: "N6" }),
-  };
+  bambu.printerStore.waitForInitialReport = async () => ({ gcode_state: "IDLE", model_id: "N6" });
   bambu.getPrinter = async () => ({
     data: { gcode_state: "IDLE", model_id: "N6" },
     publish: async () => {},
@@ -750,7 +765,7 @@ test("printer status preserves unknown reported identity despite a configured mo
       for (const modelId of ["", "UNRECOGNIZED_MODEL"]) {
         const data = { gcode_state: "IDLE", model_id: modelId };
         const bambu = new BambuImplementation();
-        bambu.printerStore = { waitForInitialReport: async () => data };
+        bambu.printerStore.waitForInitialReport = async () => data;
         bambu.getPrinter = async () => ({ data, publish: async () => {} });
 
         const status = await bambu.getStatus("127.0.0.1", "TEST_SERIAL", "TEST_TOKEN");
@@ -2447,6 +2462,7 @@ test("delete_printer_file rejects directories outside cache/timelapse/logs", asy
 test("delete_printer_file with confirm:true normalizes bare names to cache/ and calls ftpDelete with absolute path", async () => {
   const bambu = new BambuImplementation(async () => true);
   let ftpArgs = null;
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   bambu.ftpDelete = async (host, token, remote) => {
     ftpArgs = { host, token, remote };
   };
@@ -2469,9 +2485,42 @@ test("delete_printer_file with confirm:true normalizes bare names to cache/ and 
   assert.equal(result.remotePath, "cache/old_print.gcode.3mf");
 });
 
+test("delete_printer_file deletes /<name> at the FTP root only on H2-series and A1-series printers", async () => {
+  const bambu = new BambuImplementation(async () => true);
+  const calls = [];
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
+  bambu.ftpDelete = async (_host, _token, remote) => {
+    calls.push(remote);
+  };
+
+  const h2c = await bambu.deleteFile("h", "31BTEST", "t", "/checked-1-job.gcode.3mf", true);
+  assert.equal(h2c.remotePath, "checked-1-job.gcode.3mf");
+  const a1 = await bambu.deleteFile("h", "039TEST", "t", "/checked-1-job.gcode.3mf", true);
+  assert.equal(a1.remotePath, "checked-1-job.gcode.3mf");
+  const a1mini = await bambu.deleteFile("h", "030TEST", "t", "/checked-1-job.gcode.3mf", true);
+  assert.equal(a1mini.remotePath, "checked-1-job.gcode.3mf");
+  await bambu.deleteFile("h", "31BTEST", "t", "checked-1-job.gcode.3mf", true);
+  await bambu.deleteFile("h", "030TEST", "t", "checked-1-job.gcode.3mf", true);
+  await bambu.deleteFile("h", "01PTEST", "t", "/checked-1-job.gcode.3mf", true);
+  await bambu.deleteFile("h", "20PTEST", "t", "/checked-1-job.gcode.3mf", true);
+  await assert.rejects(bambu.deleteFile("h", "31BTEST", "t", "/userdata/secrets.bin", true), /refusing to delete outside/i);
+  await assert.rejects(bambu.deleteFile("h", "030TEST", "t", "/userdata/secrets.bin", true), /refusing to delete outside/i);
+
+  assert.deepEqual(calls, [
+    "/checked-1-job.gcode.3mf",
+    "/checked-1-job.gcode.3mf",
+    "/checked-1-job.gcode.3mf",
+    "/cache/checked-1-job.gcode.3mf",
+    "/cache/checked-1-job.gcode.3mf",
+    "/cache/checked-1-job.gcode.3mf",
+    "/cache/checked-1-job.gcode.3mf",
+  ]);
+});
+
 test("delete_printer_file accepts explicit timelapse/ and logs/ paths", async () => {
   const bambu = new BambuImplementation(async () => true);
   const calls = [];
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   bambu.ftpDelete = async (_host, _token, remote) => {
     calls.push(remote);
   };
@@ -2520,6 +2569,7 @@ test("set_ams_drying rejects invalid ams_id values", async () => {
 
 test("set_ams_drying sends correct MQTT command for start", async () => {
   const bambu = new BambuImplementation(async () => true);
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   let publishPayload = null;
   bambu.getPrinter = async () => ({
     publish: async (payload) => {
@@ -2545,6 +2595,7 @@ test("set_ams_drying sends correct MQTT command for start", async () => {
 
 test("set_ams_drying sends correct MQTT command for stop", async () => {
   const bambu = new BambuImplementation(async () => true);
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   let publishPayload = null;
   bambu.getPrinter = async () => ({
     publish: async (payload) => {
@@ -2568,10 +2619,11 @@ test("set_ams_drying sends correct MQTT command for stop", async () => {
   assert.match(result.message, /stopped.*AMS 0/i);
 });
 
-test("Bambu report snapshots are cleared with connection state", () => {
+test("Bambu report snapshots are cleared with connection state", async () => {
   const bambu = new BambuImplementation(async () => true);
   const store = bambu.printerStore;
-  const key = "127.0.0.1-SERIAL-TOKEN";
+  const { getPrinterKey } = await import("../dist/printers/bambu-connections.js");
+  const key = getPrinterKey("127.0.0.1", "SERIAL", "TOKEN");
 
   store.updateReportSnapshot(key, {
     gcode_state: "FINISH",
@@ -2583,7 +2635,7 @@ test("Bambu report snapshots are cleared with connection state", () => {
     "STALE"
   );
 
-  store.clearPrinterState(key);
+  store.clearReports(key);
 
   assert.equal(
     store.getCachedReport("127.0.0.1", "SERIAL", "TOKEN"),
@@ -2730,9 +2782,11 @@ test("slice_with_template prefers named template settings over BAMBU_SLICER_PROF
 async function sliceWithFakeBambuSlicer(t, options) {
   const fakeSlicer = await createFakeBambuSlicer(options);
   t.after(() => fs.rmSync(fakeSlicer.tempDir, { recursive: true, force: true }));
+  // options.status: a stubbed printer report (getStatus), with dummy credentials so the server asks for it.
+  const preload = options?.status === undefined ? [] : ["--import", `data:text/javascript;base64,${Buffer.from(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getStatus = async () => (${JSON.stringify(options.status)});`).toString("base64")}`];
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [SERVER_ENTRY],
+    args: [...preload, SERVER_ENTRY],
     cwd: fakeSlicer.tempDir,
     env: {
       ...process.env,
@@ -2742,6 +2796,7 @@ async function sliceWithFakeBambuSlicer(t, options) {
       BAMBU_TOKEN: "",
       BAMBU_SLICER_PROFILE: "",
       BAMBU_PROFILES_ROOT: fakeSlicer.profilesRoot,
+      ...(options?.status === undefined ? {} : { BAMBU_SERIAL: "TEST_SERIAL", BAMBU_TOKEN: "TEST_TOKEN", BAMBU_PRINTER_HOST: "192.0.2.1", PRINTER_HOST: "192.0.2.1" }),
       TEMP_DIR: path.join(fakeSlicer.tempDir, "out"),
       SLICER_TYPE: "bambustudio",
       MCP_ALLOW_EXECUTABLE_ARG: "1",
@@ -2813,6 +2868,16 @@ test("watchForStall reports an idle child, not a computing or finished one", { s
   assert.equal(await run('console.log("done")', 10_000), false, "finished");
 });
 
+test("short stall settings do not classify a time-shared slicer as idle", async () => {
+  const { slicerCpuActive } = await import("../dist/slicer/slicer-launch.js");
+  // One tick out of a quarter second and eight ticks out of two seconds are the same load.
+  assert.equal(slicerCpuActive(0.01, 250), true);
+  assert.equal(slicerCpuActive(0.08, 2000), true);
+  assert.equal(slicerCpuActive(0, 250), false);
+  assert.equal(slicerCpuActive(0.04, 2000), false);
+  assert.equal(slicerCpuActive(0.05, 2000), true);
+});
+
 test("slicer stall settings and CPU times parse as ps writes them", async () => {
   const { parseCpuTime, slicerStallSeconds } = await import("../dist/slicer/slicer-launch.js");
   assert.equal(parseCpuTime("   0:03.11\n"), 3.11);
@@ -2833,7 +2898,7 @@ test("slicer stall settings and CPU times parse as ps writes them", async () => 
 test("slice_stl reuses an identical earlier slice, and slices again when an input changes", async (t) => {
   const fakeSlicer = await createFakeBambuSlicer({ result: "p1s-floating-cantilever.json" });
   t.after(() => fs.rmSync(fakeSlicer.tempDir, { recursive: true, force: true }));
-  const model = path.join(fakeSlicer.tempDir, "model.stl");
+  const model = path.join(fakeSlicer.tempDir, "model;rev2.stl");
   fs.copyFileSync(SAMPLE_STL, model);
   const connect = async (extra = {}) => {
     const transport = new StdioClientTransport({
@@ -2898,6 +2963,7 @@ if (${JSON.stringify(helper)} === "group") {
   const child = spawn(process.execPath, ["-e", ${JSON.stringify('const fs=require("fs"),path=require("path");setInterval(()=>{fs.mkdirSync(process.argv[1],{recursive:true});fs.writeFileSync(path.join(process.argv[1],"helper.txt"),"late")},50)')}, outputDir], { stdio: "inherit" });
   fs.writeFileSync(path.join(${JSON.stringify(pids)}, "helper-" + child.pid), "");
 } else if (${JSON.stringify(helper)} === "session") {
+  console.error("starting helper");
   // A daemonized helper (its own session, as setsid makes it) that holds the slicer's output pipes open.
   const { spawn } = await import("node:child_process");
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit", detached: true });
@@ -2937,8 +3003,37 @@ fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await
   };
   const slice = (stl_path, options) => client.callTool({ name: "slice_stl",
     arguments: { stl_path, bambu_model: "p1s", slicer_path: fakeSlicer.fakeSlicerPath, use_printer_filaments: false } }, undefined, options);
-  return { fakeSlicer, pids, model, slice, logged, cache: path.join(fakeSlicer.tempDir, "cache") };
+  return { client, fakeSlicer, pids, model, slice, logged, cache: path.join(fakeSlicer.tempDir, "cache") };
 }
+
+test("cancelling while the slicer launch is prepared never starts a process", async t => {
+  const { STLManipulator } = await import("../dist/stl/stl-manipulator.js");
+  const { tempDir, fakeSlicerPath } = await createFakeBambuSlicer();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const marker = path.join(tempDir, "started");
+  fs.writeFileSync(fakeSlicerPath, `#!/usr/bin/env node\nimport fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "started");`);
+  const cancel = new AbortController();
+  await assert.rejects(new STLManipulator(tempDir).sliceSTL(SAMPLE_STL, "prusaslicer", fakeSlicerPath, undefined,
+    percent => { if (percent === 20) cancel.abort(); }, undefined, { signal: cancel.signal }), /Slicing operation cancelled/);
+  assert.equal(cancel.signal.aborted, true);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("a stalled slicer settles even when a daemonized helper holds the pipes", { skip: macOnly }, async t => {
+  const { model, slice, pids, logged } = await startOverlapSlicer(t, {
+    holdMs: 30000, helper: "session", env: { SLICER_STALL_SECONDS: "1" },
+  });
+  try {
+    const result = await slice(model("stalled"), { timeout: 12000 });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.code, "slicer-waiting-on-dialog");
+    await logged(/Removed the folder of the failed or cancelled slice: /);
+  } finally {
+    for (const name of fs.readdirSync(pids)) {
+      if (name.startsWith("helper-")) try { process.kill(Number(name.slice(7)), "SIGKILL"); } catch { /* gone */ }
+    }
+  }
+});
 
 test("overlapping slices of same-named models each keep their own sliced file and result.json", async (t) => {
   const { model, slice, fakeSlicer } = await startOverlapSlicer(t);
@@ -2982,6 +3077,28 @@ test("an identical slice still reuses the kept one from its own folder", async (
 
 // A client that no longer wants a slice (Counterpart's sheet moved on to newer settings) cancels the call: the
 // slicer is stopped, and nothing half-finished is kept for reuse.
+test("a cancelled slice_with_template stops the same slicer as slice_stl", async t => {
+  const { client, model, fakeSlicer, pids, logged } = await startOverlapSlicer(t, { holdMs: 30000 });
+  const templateDir = path.join(fakeSlicer.tempDir, "templates");
+  fs.mkdirSync(templateDir, { recursive: true });
+  await writeTemplate3mfFixture(templateDir);
+  const controller = new AbortController();
+  const call = client.callTool({ name: "slice_with_template", arguments: {
+    stl_path: model("template-cancel"), template_name: "template-process", template_dir: templateDir,
+    bambu_model: "p1s", slicer_path: fakeSlicer.fakeSlicerPath, use_printer_filaments: false,
+  } }, undefined, { signal: controller.signal });
+  call.catch(() => undefined);
+  const started = Date.now();
+  while (!fs.readdirSync(pids).length && Date.now() - started < 10000) await new Promise(resolve => setTimeout(resolve, 50));
+  const [pid] = fs.readdirSync(pids).map(Number);
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already stopped */ } });
+  controller.abort();
+  await assert.rejects(call);
+  await logged(/Removed the folder of the failed or cancelled slice: /, 8000);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
 test("a cancelled slice_stl call stops the slicer and keeps nothing", async (t) => {
   const { model, slice, pids, cache, fakeSlicer, logged } = await startOverlapSlicer(t, { holdMs: 30000 });
   const controller = new AbortController();
@@ -3084,6 +3201,92 @@ test("slice_stl returns Bambu Studio's result.json, warnings included, in struct
   // Its verdict and words, so a client never reads result.json's format (Counterpart PRD §8.0 item 9).
   assert.equal(result.structuredContent.slicer_report.failed, false);
   assert.match(result.structuredContent.slicer_report.message, /floating cantilever/);
+});
+
+// scan-to-make #859 pass B: "has floating regions" and nothing about where; six rebuilds followed. The result now
+// says where, in the STL's own frame, and carries the rule that stops the chase.
+test("slice_stl locates a floating-regions warning in the STL and carries the one-fix rule", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "floating-slice-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const box = ([x0, y0, z0], [x1, y1, z1]) => {
+    const c = (i) => [i & 1 ? x1 : x0, i & 2 ? y1 : y0, i & 4 ? z1 : z0];
+    return [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+      .flatMap(([a, b, cc, d]) => [[a, b, cc], [a, cc, d]]).map(f => `facet normal 0 0 0\nouter loop\n${f.map(i => `vertex ${c(i).join(" ")}`).join("\n")}\nendloop\nendfacet`).join("\n");
+  };
+  const stl = path.join(dir, "speck.stl");
+  fs.writeFileSync(stl, `solid speck\n${box([0, 0, 0], [20, 20, 10])}\n${box([30, 0, 6], [31, 1, 7])}\nendsolid speck\n`);
+  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-floating-regions.json", arguments: { stl_path: stl } });
+  assert.equal(result.isError, undefined, result.content?.[0]?.text);
+  assert.match(result.structuredContent.slicer_report.message, /has floating regions/);
+  assert.match(result.structuredContent.next, /one targeted fix and one re-slice, then stops/);
+  assert.deepEqual(result.structuredContent.floating_regions.regions, [{ z: 6, depth_mm: 1, box_mm: { min: [30, 0, 6], max: [31, 1, 7] } }]);
+  // Turned by the slicer: the STL's own frame would mislead, so it says so instead.
+  const turned = await sliceWithFakeBambuSlicer(t, { result: "p1s-floating-regions.json", arguments: { stl_path: stl, orient: true } });
+  assert.equal(turned.structuredContent.floating_regions, undefined);
+  assert.match(turned.structuredContent.floating_regions_unlocated, /turned or scaled the model/);
+});
+
+// The DAD pass (scan-to-make #858) sliced a two-colour 3MF for a P1S with no AMS loaded and got only "2 filament
+// colours were supplied for 1 filament slots". The refusal now carries a plain answer and the counts.
+test("slice_stl with more colours than filaments refuses with a plain answer and the counts", async (t) => {
+  const result = await sliceWithFakeBambuSlicer(t, { arguments: { filament_colours: "#C8A27A;#111111" } });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.code, "needs-more-filaments");
+  assert.deepEqual(result.structuredContent.filament_slots, { colours: 2, slots: 1 });
+  assert.equal(result.structuredContent.slicer_report.failed, true);
+  assert.equal(result.structuredContent.slicer_report.message, "This design is in 2 colours, but only 1 filament is available to print it. It needs a printer with an AMS loaded with 2 colours, or it can print in one colour.");
+  assert.match(result.content[0].text, /^Error: This design is in 2 colours/);
+});
+
+// Beta 8's DAD replay (Nov 17): a two-colour 3MF with declared colours sliced for a P1S with no AMS succeeded with 85
+// filament changes and no word. A printer known to have no AMS now refuses it with the changes and a plain answer;
+// one that can't be asked flags it; manual_filament_changes accepts it.
+const NO_AMS_P1S = { connected: true, model: "P1S", status: "IDLE", raw: { gcode_state: "IDLE", ams: { ams: [], ams_exist_bits: "0", tray_now: "255" } } };
+test("slice_stl refuses a two-colour slice on a P1S with no AMS, with the filament changes and a plain answer", async (t) => {
+  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", status: NO_AMS_P1S, arguments: { use_printer_filaments: true } });
+  assert.equal(result.isError, true, JSON.stringify(result.structuredContent));
+  const s = result.structuredContent;
+  assert.equal(s.code, "needs-more-filaments");
+  assert.deepEqual(s.filament_slots, { colours: 2, slots: 1 });
+  assert.equal(s.filament_changes, 85);
+  assert.deepEqual(s.filament_feed, { colours: 2, filament_changes: 85, source: "the printer reports no AMS", printer: "too-few-feeds", feeds: 1 });
+  assert.equal(s.slicer_report.failed, true);
+  assert.equal(s.slicer_report.message, "This prints in 2 colours. Your printer has no AMS, so it would stop 85 times for you to change filament. Print it in one colour instead, or print each colour as its own part.");
+  assert.match(s.suggestion, /slice again with manual_filament_changes: true/);
+  assert.equal(s.slicer_result.sliced_plates[0].filament_change_times, 85, "the slicer's result comes with the refusal");
+});
+
+// Synthetic P3C report (Studio N11.json model id): its feeds aren't decoded, so the P1S external-spool
+// and empty-AMS rules must not refuse the slice as if it were a P1S with no AMS.
+test("slice_stl leaves a P3C's filament feed unknown instead of counting it by the requested model", async (t) => {
+  const p3c = { connected: true, model: "P3C", status: "IDLE", raw: { gcode_state: "IDLE", model_id: "N11", ams: { ams: [], ams_exist_bits: "0", tray_now: "255" } } };
+  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", status: p3c, arguments: { use_printer_filaments: true } });
+  assert.equal(result.isError, undefined, result.content?.[0]?.text);
+  assert.equal(result.structuredContent.filament_feed.printer, "unknown");
+  assert.match(result.structuredContent.filament_feed.source, /Bambu Lab P3C/);
+});
+
+test("slice_stl returns the two-colour slice with its changes when the person will change filament by hand", async (t) => {
+  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", status: NO_AMS_P1S, arguments: { use_printer_filaments: true, manual_filament_changes: true } });
+  assert.equal(result.isError, undefined, result.content?.[0]?.text);
+  assert.deepEqual(result.structuredContent.filament_feed, { colours: 2, filament_changes: 85, source: "the printer reports no AMS", printer: "too-few-feeds", feeds: 1, manual: true });
+  assert.equal(result.structuredContent.slicer_report.message, "Your printer has no AMS, so this print stops 85 times for you to change filament.");
+});
+
+test("slice_stl flags a two-colour slice when it can't ask the printer, and passes one an AMS can feed", async (t) => {
+  const unknown = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json" });
+  assert.equal(unknown.isError, undefined, unknown.content?.[0]?.text);
+  assert.equal(unknown.structuredContent.filament_feed.printer, "unknown");
+  assert.equal(unknown.structuredContent.filament_feed.filament_changes, 85);
+  assert.equal(unknown.structuredContent.slicer_report.message, "This prints in 2 colours and changes filament 85 times. Without an AMS, the printer stops for each change for you to swap filament: print it in one colour, or each colour as its own part.");
+  const withAms = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", arguments: { use_printer_filaments: true },
+    status: { connected: true, model: "P1S", status: "IDLE", raw: { gcode_state: "IDLE", ams: { tray_now: "0", ams: [{ id: "0", tray: [{ id: "0" }, { id: "1" }, { id: "2" }, { id: "3" }] }] } } } });
+  assert.equal(withAms.isError, undefined, withAms.content?.[0]?.text);
+  assert.deepEqual(withAms.structuredContent.filament_feed, { colours: 2, filament_changes: 85, source: "the printer reports 1 AMS unit", printer: "feeds-all", feeds: 4 });
+  assert.equal(withAms.structuredContent.slicer_report.message, undefined);
+  // One colour: no filament_feed at all.
+  const single = await sliceWithFakeBambuSlicer(t, { result: "p1s-success.json", status: NO_AMS_P1S, arguments: { use_printer_filaments: true } });
+  assert.equal(single.structuredContent.filament_feed, undefined);
 });
 
 // Bambu Studio's auto-orient tilted the gap filler and failed with return

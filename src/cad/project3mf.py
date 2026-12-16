@@ -111,6 +111,15 @@ def _read(path):
 
     settings = ET.fromstring(raw['Metadata/model_settings.config']) if 'Metadata/model_settings.config' in raw else ET.Element('config')
     root = model(ROOT_MODEL)
+    # The filaments the project declares: a part can only print in one of them.
+    declared = 0
+    try:
+        project = json.loads(raw.get('Metadata/project_settings.config', b'{}'))
+        declared = max(len(project.get(key) or []) for key in ('filament_colour', 'filament_type', 'filament_ids'))
+    except (ValueError, AttributeError, TypeError):
+        project, declared = {}, 0
+    studio = isinstance(project.get('filament_settings_id'), list) or any(
+        tag.get('name') == 'BambuStudio:3mfVersion' for tag in root.findall(CORE + 'metadata'))
     resources = {o.get('id'): o for o in root.iter(CORE + 'object')}
     config = {o.get('id'): o for o in settings.findall('object')}
     plate_of = {}
@@ -144,7 +153,8 @@ def _read(path):
         parts = []
         components = element.find(CORE + 'components')
         if components is not None:
-            for component in components.findall(CORE + 'component'):
+            volumes = components.findall(CORE + 'component')
+            for component in volumes:
                 path = (component.get(PRODUCTION + 'path') or ROOT_MODEL).lstrip('/')
                 part_id = component.get('objectid')
                 part = part_config.get(part_id)
@@ -163,8 +173,11 @@ def _read(path):
                                      'use a project whose object components directly contain meshes.')
                 local = _matrix(component.get('transform'))
                 mesh.apply_transform(local)
+                # Studio clears a volume's extruder when it loads a single-volume object.
+                # A new part inherits this base colour even before the edit is written.
+                volume = 0 if studio and len(volumes) == 1 else _int(part_meta.get('extruder'))
                 parts.append(Part(int(object_id), int(part_id), '/' + path, part_meta.get('name') or meta.get('name', ''),
-                                  _int(part_meta.get('extruder')) or object_filament, mesh, painted, local))
+                                  volume or object_filament, mesh, painted, local))
         else:
             mesh, painted = mesh_of(element)
             if mesh is not None:
@@ -174,13 +187,6 @@ def _read(path):
         objects.append(Object(int(object_id), meta.get('name', ''), plate_of.get(object_id, 1), parts, items))
     if not objects:
         raise ValueError('The input 3MF has no object with a mesh.')
-    # The filaments the project declares: a part can only print in one of them.
-    declared = 0
-    try:
-        project = json.loads(raw.get('Metadata/project_settings.config', b'{}'))
-        declared = max(len(project.get(key) or []) for key in ('filament_colour', 'filament_type', 'filament_ids'))
-    except (ValueError, AttributeError, TypeError):
-        declared = 0
     return objects, min(declared, MAX_FILAMENT)
 
 
@@ -243,9 +249,10 @@ class Project3mf:
         if len(self._new) + sum(1 for e in self._edits if 'geometry' in e) >= MAX_PARTS:
             raise ValueError(f'A project takes at most {MAX_PARTS} new or replaced parts.')
 
-    def add_part(self, geometry, *, name, filament=None, object=None, plate=1):
+    def add_part(self, geometry, *, name, filament=None, object=None, plate=1, color=None):
         """Add a part. Editing a 3MF: into the base object `object` (name or id), in that object's frame.
-        A new project: into the object named `object` (default: one object per part's name) on `plate`."""
+        A new project: into the object named `object` (default: one object per part's name) on `plate`, with an
+        optional color '#RRGGBB' (give every part one, or none): the 3MF then declares each filament's colour."""
         self._count()
         name = _name(name, 'name')
         geometry = _geometry(geometry, f'Part {name!r}')
@@ -257,15 +264,19 @@ class Project3mf:
                 raise ValueError(f'Object {target.name!r} is one mesh without parts (a plain 3MF): only a Bambu Studio or OrcaSlicer project\'s objects take new parts.')
             if plate != 1:
                 raise ValueError('Editing a 3MF, a new part sits on its object\'s plate; plate cannot be set.')
+            if color is not None:
+                raise ValueError('Editing a 3MF, its filaments keep their own colours; color applies to a new project.')
             self._edits.append({'op': 'add_part', 'object_id': target.id, 'name': name,
                                 'filament': self._declared(filament if filament is not None else (target.parts[0].filament if target.parts else 1), 'filament'),
                                 'geometry': geometry})
         else:
             if isinstance(plate, bool) or not isinstance(plate, int) or not 1 <= plate <= MAX_PLATES:
                 raise ValueError(f'plate must be an integer from 1 to {MAX_PLATES}.')
+            if color is not None and not (isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color)):
+                raise ValueError('color must be a colour as #RRGGBB.')
             self._new.append({'object': _name(object, 'object') if object is not None else name, 'plate': plate, 'name': name,
                               'filament': _filament(filament if filament is not None else len(self._new) + 1, 'filament'),
-                              'geometry': geometry})
+                              'geometry': geometry, **({'color': color.upper()} if color else {})})
         return self
 
     def _base_part(self, part):
@@ -404,7 +415,7 @@ def export(project, out, mode):
                 raise ValueError(f'Object {key!r} has parts on two plates; one object sits on one plate.')
             index, mesh = stl(part['geometry'])
             objects.setdefault(key, {'name': key, 'plate': part['plate'], 'parts': []})['parts'].append(
-                {'stl': index, 'name': part['name'], 'filament': part['filament']})
+                {'stl': index, 'name': part['name'], 'filament': part['filament'], **({'color': part['color']} if 'color' in part else {})})
             meshes.setdefault(key, []).append(mesh)
         for key in objects:
             combined += _fused(meshes[key])

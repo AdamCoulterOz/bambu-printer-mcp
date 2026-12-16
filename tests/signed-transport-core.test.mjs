@@ -87,7 +87,8 @@ test('HMS clear runs approval and fresh recheck before actual signing',async t=>
     end(){this.connected=false;this.emit('close');}
   }
   const broker=new Broker(), bambu=new BambuImplementation(async()=>{confirmed++;return true});
-  bambu.getSafetyStatus=async()=>{rechecks++;return {model:'h2s',raw:{print_error:42,hms:[],gcode_file:'job.gcode'}}};
+  // The printer clears the alarm once the signed clear command reaches it; the read back confirms it.
+  bambu.getSafetyStatus=async()=>{rechecks++;const done=broker.sent.some(v=>v.print?.command==='clean_print_error');return {model:'h2s',raw:{print_error:done?0:42,hms:[],gcode_file:'job.gcode'}}};
   const result=await bambu.clearHmsErrors('printer.invalid','SERIAL1234','DUMMY',async(assertActive,beforeDispatch)=>{
     const writer=new SignedTransport({serial:'SERIAL1234',url:'mqtts://printer.example',username:'test',password:'dummy',sessionFactory:async()=>session,connect:()=>{queueMicrotask(()=>{broker.connected=true;broker.emit('connect')});return broker},beforePublish:beforeDispatch,assertActive,timeoutMs:5000});
     await writer.send({command:'clean_print_error'});

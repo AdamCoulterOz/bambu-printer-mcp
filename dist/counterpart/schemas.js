@@ -1,3 +1,4 @@
+import { DESIGN_PROMPTS_SCHEMA } from "../design-guidance.js";
 import { PHYSICAL_EVIDENCE_SCHEMA } from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -18,6 +19,7 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         contract: { type: "string", const: COUNTERPART_CONTRACT },
+        designPrompts: DESIGN_PROMPTS_SCHEMA,
         server: {
             type: "object",
             properties: { name: { type: "string" }, version: { type: "string" } },
@@ -43,6 +45,8 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
                 layers: { type: "boolean" },
                 camera: { type: "string", enum: ["bambu-tcp", "rtsp", "http-snapshot", "none"] },
                 cameraStream: { type: "boolean" },
+                diagnostics: { type: "boolean", description: "counterpart_diagnostics is available." },
+                partMeshes: { type: "boolean", description: "counterpart_part_meshes is available." },
                 filaments: { type: "string", enum: ["ams", "single", "none"] },
                 pause: { type: "boolean" },
                 resume: { type: "boolean" },
@@ -106,6 +110,15 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
                 required: ["code", "severity", "message"],
             },
         },
+        printAdvisory: {
+            type: "object",
+            description: "Pre-print route or configuration warning derived from live printer status, kept separate from active print problems.",
+            properties: {
+                code: { type: "string" },
+                message: { type: "string" },
+            },
+            required: ["code", "message"],
+        },
     },
     required: ["contract", "observedAt", "state", "problems"],
 };
@@ -125,6 +138,7 @@ export const MAKE_3MF_OUTPUT_SCHEMA = {
                     stl_path: { type: "string" },
                     filament: { type: "integer", minimum: 1 },
                     triangles: { type: "integer", minimum: 1 },
+                    color: { type: "string", pattern: "^#[0-9A-F]{6}$" },
                 },
                 required: ["name", "stl_path", "filament", "triangles"],
             },

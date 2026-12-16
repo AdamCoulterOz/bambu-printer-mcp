@@ -5,7 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { cadExamples, cadExampleLines, cadExamplesTool, CAD_EXAMPLE_ORDER } from "../dist/cad/examples.js";
 import { CAD_DESIGN_PROMPT } from "../dist/cad/contracts.js";
 import { designGuidance, FDM_FIT_GUIDANCE, FDM_FLEXURES, FDM_CORE } from "../dist/design-guidance.js";
@@ -28,7 +28,9 @@ test("every cookbook example carries its whole record and a script the engine ac
     assert.match(e.modelled_on + e.published_sizes, /https?:\/\//, `${e.name}: cites a page`);
     assert.equal((e.script.match(/^P = \{/gm) ?? []).length, 1, `${e.name}: one literal P`);
     assert.match(e.script, /^def build\(\):/m, e.name);
-    assert.doesNotMatch(e.script, /__main__|export_st|children=/, e.name);
+    // use() returns the design as used, a labelled Compound of the part, what it holds and what it meets
+    assert.doesNotMatch(e.script.split(/^def use\(\):/m)[0], /__main__|export_st|children=/, e.name);
+    assert.doesNotMatch(e.script, /__main__|export_st/, e.name);
     assert.ok(e.script.length < 12000, `${e.name}: short enough to hand to a worker (${e.script.length} bytes)`);
   }
 });
@@ -45,12 +47,41 @@ test("the engine prompt names every example by purpose in one line each, and the
   assert.ok(at("choose from the cookbook by purpose") < at("only then, choose the mechanism"));
   assert.ok(at("only then, choose the mechanism") < at("Form first:"));
   // the product is named where a reviewer can see it: in the script's header, as the cookbook's are
-  assert.match(text, /write the concept as the script's opening docstring, the way every cookbook example does: what it is, then "Modelled on:" the bought product you named/);
+  assert.match(text, /Write the concept in a few lines as the first build's opening docstring, the way every cookbook example does: what it is, then "Modelled on:" the bought product you named/);
   assert.match(text, /After every cad_run, Read its perspective view \(renders\.perspective/);
   assert.match(text, /Before the final run, list what the views show is wrong against the bought product you named \(for a scan, the object in its photos\)/);
   assert.match(text, /print\(\) it in the script: the result returns it as printed/);
   assert.match(CAD_DESIGN_PROMPT.text, /Form first: build the product's shape, not a profile pushed up\./);
   assert.match(CAD_DESIGN_PROMPT.text, /perspective view/);
+  // the purpose as data and the design as used, before geometry; final only when ready (scan-to-make #608)
+  assert.ok(at("only then, choose the mechanism") < at("State the purpose as data in the first build, as a short first version, and complete it as the design grows: a literal PURPOSE = {...}"));
+  // scan-to-make #859: build early, in pieces; the steps before the first run are sentences, not a plan held in one thought
+  assert.ok(at("Build early, in pieces.") < at("A new design starts from the product"));
+  assert.match(text, /The first cad_run is a rough but complete model within your first few turns/);
+  assert.match(text, /Then add one body, mechanism or detail per run/);
+  assert.match(text, /Never write a whole multi-part script in your head/);
+  assert.match(text, /build, look, then add/);
+  assert.match(text, /Every check below still applies; each runs as soon as the geometry it checks exists/);
+  assert.match(text, /each step before the first run is a sentence, not a study/);
+  // colours from the same run as the model (#859 fix 5)
+  assert.match(text, /A design in several colours gets them from the same run as the model/);
+  assert.match(text, /A design gets several colours only when the printer can feed them \(fdm_multicolor: one colour by default on a printer without an AMS/);
+  assert.match(text, /Never re-run the whole script once per colour/);
+  // measure a scan once (#859 fix 4), with the helper rather than hand-written measuring scripts
+  assert.match(text, /Measure a scan once, before designing from it: one check run[^\n]*measure_scan\(load_scan\(/);
+  assert.match(text, /instead of writing measuring scripts of your own/);
+  assert.match(text, /Add use\(\) beside build\(\) once the main bodies exist/);
+  assert.match(text, /"held:<body>"/);
+  assert.match(text, /"world:<body>"/);
+  assert.match(text, /final: true is recorded only when ready is true/);
+  // check parts and reference exports say so, so a client never keeps one as the person's model (scan-to-make #790)
+  assert.match(text, /pass role: "check" to every cad_run that is not the design itself/);
+  // the examples that teach it carry both, one per kind of interface the engine models
+  for (const name of ["desk_edge_cable_holder", "desk_clamp_hook", "phone_stand"]) {
+    const { script } = cadExamples().find((e) => e.name === name);
+    assert.match(script, /^PURPOSE = \{/m, name);
+    assert.match(script, /^def use\(\):/m, name);
+  }
   // the cost of the cookbook in the prompt stays a line per example
   assert.ok(cadExampleLines().length < 3200, `purpose lines are ${cadExampleLines().length} bytes`);
   const list = cadExamplesTool({});
