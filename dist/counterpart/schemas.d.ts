@@ -1,3 +1,4 @@
+import { type designPrompts } from "../design-guidance.js";
 import { type PhysicalEvidence } from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -16,6 +17,10 @@ export type Problem = {
     severity: ProblemSeverity;
     message: string;
     url?: string;
+};
+export type PrintAdvisory = {
+    code: string;
+    message: string;
 };
 export type Temperature = {
     actual: number;
@@ -47,6 +52,7 @@ export type PrintProgress = {
         color?: string;
     };
     problems: Problem[];
+    printAdvisory?: PrintAdvisory;
 };
 export type PrinterInfo = {
     contract: typeof COUNTERPART_CONTRACT;
@@ -54,6 +60,7 @@ export type PrinterInfo = {
         name: string;
         version: string;
     };
+    designPrompts: ReturnType<typeof designPrompts>;
     /** displayName: the model with its maker ("Bambu Lab P1S"), shown as given; absent when the model is unknown. */
     printer: {
         kind: typeof PRINTER_KINDS[number];
@@ -76,6 +83,8 @@ export type PrinterInfo = {
         layers: boolean;
         camera: "bambu-tcp" | "rtsp" | "http-snapshot" | "none";
         cameraStream?: boolean;
+        /** counterpart_diagnostics is here: this server hands over its own redacted diagnostics bundle. */
+        diagnostics?: boolean;
         filaments: "ams" | "single" | "none";
         pause: boolean;
         resume: boolean;
@@ -88,6 +97,8 @@ export type PrinterInfo = {
             copies: boolean;
             orient: boolean;
         };
+        /** counterpart_part_meshes is here: one STL per printable part of any 3MF, with its filament's colour (#691, #845). */
+        partMeshes?: boolean;
     };
 };
 export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
@@ -96,6 +107,45 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
         contract: {
             type: string;
             const: string;
+        };
+        designPrompts: {
+            readonly type: "object";
+            readonly properties: {
+                readonly design: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly slicing: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly cad: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemandTool: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemand: {
+                    readonly type: "array";
+                    readonly items: {
+                        readonly type: "object";
+                        readonly properties: {
+                            readonly name: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                            readonly when: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                        };
+                        readonly required: readonly ["name", "when"];
+                    };
+                };
+            };
+            readonly required: readonly ["design", "slicing", "onDemandTool", "onDemand"];
         };
         server: {
             type: string;
@@ -174,6 +224,14 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                 };
                 cameraStream: {
                     type: string;
+                };
+                diagnostics: {
+                    type: string;
+                    description: string;
+                };
+                partMeshes: {
+                    type: string;
+                    description: string;
                 };
                 filaments: {
                     type: string;
@@ -365,6 +423,19 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                 required: string[];
             };
         };
+        printAdvisory: {
+            type: string;
+            description: string;
+            properties: {
+                code: {
+                    type: string;
+                };
+                message: {
+                    type: string;
+                };
+            };
+            required: string[];
+        };
     };
     required: string[];
 };
@@ -407,6 +478,10 @@ export declare const MAKE_3MF_OUTPUT_SCHEMA: {
                     triangles: {
                         type: string;
                         minimum: number;
+                    };
+                    color: {
+                        type: string;
+                        pattern: string;
                     };
                 };
                 required: string[];

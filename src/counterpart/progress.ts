@@ -4,12 +4,14 @@
  * tool share it. Display data only: never a safety decision.
  */
 import path from "node:path";
+import { h3cRackSlot } from "../ams-rack.js";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
+import { activeExtruder, activeNozzleTemperature, activeRackTray, unsigned32 } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES, type HmsText } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
-import { finiteNumber, hmsCode, isHiddenNotice } from "../safety/printer-state.js";
-import { COUNTERPART_CONTRACT, type PrintProgress, type PrintState, type Problem, type ProblemSeverity, type Temperature } from "./schemas.js";
+import { finiteNumber, hmsCode, isHiddenNotice, mqttSignatureRequired } from "../safety/printer-state.js";
+import { COUNTERPART_CONTRACT, type PrintAdvisory, type PrintProgress, type PrintState, type Problem, type ProblemSeverity, type Temperature } from "./schemas.js";
 
 /** print_error / fail_reason 0300400C: "The task was canceled." in every bundled Bambu Studio table. */
 export const TASK_CANCELLED = 0x0300400c;
@@ -122,29 +124,9 @@ function rgb(value: unknown): string | undefined {
     ? `#${value.replace(/^#/, "").slice(0, 6).toUpperCase()}` : undefined;
 }
 
-/**
- * The active extruder of a V2 report (H2D, H2C, X2D): Bambu Studio
- * DevExtruderSystem.cpp ParseV2_0 reads its index from device.extruder.state
- * bits 4-7 and that entry's packed temp and snow fields.
- */
-function activeExtruder(raw: Record<string, any>): Record<string, any> | undefined {
-  const extruder = raw.device?.extruder;
-  const state = finiteNumber(extruder?.state);
-  if (!Array.isArray(extruder?.info) || state === undefined || !Number.isInteger(state) || state < 0) return undefined;
-  const current = (state >> 4) & 0xf;
-  return extruder.info.find((entry: any) => finiteNumber(entry?.id) === current);
-}
-
-function packed(value: unknown): number | undefined {
-  const number = finiteNumber(value);
-  return number !== undefined && Number.isInteger(number) && number >= 0 && number <= 0xffffffff ? number : undefined;
-}
-
 /** V2 reports pack the active nozzle's current temperature in the low 16 bits and its target in the high 16. */
 function nozzleTemperature(raw: Record<string, any>): Temperature | undefined {
-  const temp = packed(activeExtruder(raw)?.temp);
-  if (temp !== undefined) return { actual: temp & 0xffff, target: temp >>> 16 };
-  return temperature(raw.nozzle_temper, raw.nozzle_target_temper);
+  return activeNozzleTemperature(raw) ?? temperature(raw.nozzle_temper, raw.nozzle_target_temper);
 }
 
 function amsTray(raw: Record<string, any>, amsId: number, slotId: number): Record<string, any> | undefined {
@@ -175,9 +157,15 @@ function described(slot: string, tray: Record<string, any> | undefined): NonNull
  * printer's external spool ("254"/"255" per nozzle on dual-nozzle printers).
  */
 function activeFilament(raw: Record<string, any>, model: string): PrintProgress["activeFilament"] {
+  if (normalizeModel(model) === "h3c") {
+    const index = activeRackTray(raw);
+    if (index === undefined) return undefined;
+    const { ams_id, slot_id } = h3cRackSlot(index);
+    return described(String(index), amsTray(raw, ams_id, slot_id));
+  }
   const dualNozzle = isDualNozzleModel(model);
   const extruder = activeExtruder(raw);
-  const snow = packed(extruder?.snow);
+  const snow = unsigned32(extruder?.snow);
   if (extruder && snow !== undefined) {
     if (snow === 0xffff) return undefined;
     const amsId = (snow >> 8) & 0xff, slotId = snow & 0xff;
@@ -231,8 +219,44 @@ function job(raw: Record<string, any>, state: PrintState): PrintProgress["job"] 
   return result;
 }
 
+/**
+ * Pre-print route warning from live printer telemetry, kept separate from active
+ * print `problems[]` so idle status reads never trigger print-failure alerts.
+ */
+export function bambuPrintAdvisory(
+  raw: Record<string, any>,
+  options: { connectionMode?: string; platform?: NodeJS.Platform } = {},
+): PrintAdvisory | undefined {
+  if (mqttSignatureRequired(raw) !== true) return undefined;
+  const mode = options.connectionMode?.trim().toLowerCase();
+  const platform = options.platform ?? process.platform;
+  if (mode === "bambu_native" && platform === "darwin") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Bambu Cloud / Handy enabled or Developer Mode off). " +
+        "On macOS, a locally built native helper will be refused (result=-26) and cannot start prints. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        'or keep Cloud/Handy active by sending the sliced 3MF through Bambu Studio or Bambu Connect (connection_mode: "bambu_connect").',
+    };
+  }
+  if (mode === "lan_mqtt_ftps") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Developer Mode is off), which blocks direct LAN MQTT print and control commands. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        "or switch to a supported authenticated route.",
+    };
+  }
+  return undefined;
+}
+
 /** One merged MQTT report and the time it arrived → counterpart/1 progress. */
-export function bambuProgress(raw: Record<string, any>, options: { receivedAt: number; serial: string; model?: string }): PrintProgress {
+export function bambuProgress(
+  raw: Record<string, any>,
+  options: { receivedAt: number; serial: string; model?: string; connectionMode?: string; platform?: NodeJS.Platform },
+): PrintProgress {
   const model = options.model ?? "";
   const state = bambuState(raw);
   const result: PrintProgress = { contract: COUNTERPART_CONTRACT, observedAt: new Date(options.receivedAt).toISOString(), state, problems: [] };
@@ -247,6 +271,8 @@ export function bambuProgress(raw: Record<string, any>, options: { receivedAt: n
   const filament = activeFilament(raw, model);
   if (filament) result.activeFilament = filament;
   result.problems = bambuProblems(raw, options.serial, model);
+  const printAdvisory = bambuPrintAdvisory(raw, options);
+  if (printAdvisory) result.printAdvisory = printAdvisory;
   return result;
 }
 

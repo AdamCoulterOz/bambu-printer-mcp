@@ -56,3 +56,8 @@ native/*.dSYM/
 !/docs/signing-provisioning.md
 !/docs/TUTK.md
 !/docs/protocol/tutk-wire.md
+!/docs/COUNTERPART.md
+
+# Python bytecode from running the CAD engine's scripts
+__pycache__/
+*.pyc

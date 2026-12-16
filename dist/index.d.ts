@@ -102,6 +102,11 @@ export declare class BambuPrinterMCPServer {
     private print3mfViaBambuNative;
     private uploadFileViaSignedInternal;
     private uploadFileViaBambuNative;
+    /**
+     * The filaments the configured printer can feed itself, for a multi-colour slice (src/slicer/filament-feed.ts):
+     * its AMS trays and external spools from a fresh report, or unknown without one. Only reads status.
+     */
+    private printerFeed;
     private getResolvedPrinterFilamentInventory;
     /**
      * `sliceArgs`: the slice_stl arguments a client would send with this file (slicer_profile, template_name,
@@ -118,6 +123,8 @@ export declare class BambuPrinterMCPServer {
     setupPromptHandlers(server: Server, internal?: boolean): void;
     setupResourceHandlers(server: Server, internal?: boolean): void;
     setupToolHandlers(server: Server, internal?: boolean): void;
+    /** counterpart_diagnostics: this server's own redacted bundle (src/counterpart/diagnostics.ts). Sends nothing to a printer. */
+    private diagnostics;
     startStdio(): Promise<void>;
     shutdown(exitCode?: number): Promise<void>;
     startHttp(): Promise<void>;

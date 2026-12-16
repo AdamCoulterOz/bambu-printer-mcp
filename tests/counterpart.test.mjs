@@ -9,13 +9,14 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
-import { bambuProgress, bambuState, formatHmsCode, hmsUrl, offlineProgress, stageWords, TASK_CANCELLED } from "../dist/counterpart/progress.js";
+import { bambuPrintAdvisory, bambuProgress, bambuState, formatHmsCode, hmsUrl, offlineProgress, stageWords, TASK_CANCELLED } from "../dist/counterpart/progress.js";
 import { bambuPrinterInfo } from "../dist/counterpart/info.js";
 import { makeCounterpart3mf } from "../dist/counterpart/make-3mf.js";
 import { MAKE_3MF_OUTPUT_SCHEMA, PRINT_PROGRESS_OUTPUT_SCHEMA, PRINTER_INFO_OUTPUT_SCHEMA } from "../dist/counterpart/schemas.js";
 import { SELF_CHECK_OUTPUT_SCHEMA } from "../dist/counterpart/self-check.js";
+import { DIAGNOSTICS_OUTPUT_SCHEMA } from "../dist/counterpart/diagnostics.js";
 import { BAMBU_STAGES, BAMBU_STAGES_SOURCE } from "../dist/printers/bambu-stages.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../dist/safety/hms-messages.js";
 import { HIDDEN_HMS_SOURCE } from "../dist/safety/hidden-hms.js";
@@ -174,7 +175,7 @@ test("an unreachable printer is offline with no job and no problems", () => {
 test("printer info reports the camera transport and controls for each model without printer traffic", () => {
   const server = { name: "bambu-printer-mcp", version: "9.9.9" };
   const cases = [["p1s", "P1S", "bambu-tcp", true], ["a1mini", "A1 Mini", "bambu-tcp", true], ["x1c", "X1C", "rtsp", true],
-    ["h2dpro", "H2D Pro", "rtsp", true], ["x2d", "X2D", "rtsp", false], [undefined, undefined, "none", true]];
+    ["h2dpro", "H2D Pro", "rtsp", true], ["x2d", "X2D", "rtsp", false], ["h3c", "H3C", "rtsp", false], [undefined, undefined, "none", true]];
   for (const [model, display, camera, gcode] of cases) {
     const info = bambuPrinterInfo({ server, host: "192.0.2.10", serial: "01PTEST", model });
     validate(PRINTER_INFO_OUTPUT_SCHEMA, info);
@@ -334,6 +335,9 @@ test("counterpart tools declare outputSchemas and return structuredContent with 
   const info = await client.callTool({ name: "counterpart_printer_info", arguments: {} });
   assert.equal(info.isError, undefined);
   assert.deepEqual(JSON.parse(info.content[0].text), info.structuredContent);
+  assert.equal(tools.find(tool => tool.name === "counterpart_printer_info").inputSchema.properties.configured_only.type, "boolean");
+  const installed = await client.callTool({ name: "counterpart_printer_info", arguments: { configured_only: true } });
+  assert.deepEqual(installed.structuredContent, info.structuredContent);
   assert.equal(info.structuredContent.printer.model, "P1S");
   assert.equal(info.structuredContent.printer.displayName, "Bambu Lab P1S");
   assert.equal(info.structuredContent.printer.serial, "01PTESTSERIAL");
@@ -368,6 +372,31 @@ test("counterpart_self_check reports each runtime dependency and the bambu-node 
 });
 
 const NO_BRIDGE = { BAMBU_NETWORK_BRIDGE_COMMAND: undefined, FULU_BAMBU_NETWORK_BRIDGE_COMMAND: undefined, PJARCZAK_BAMBU_BRIDGE_COMMAND: undefined };
+
+test("counterpart_diagnostics says accessCodeSet from every place this server reads the code, and never returns it", async t => {
+  const code = "dummy-access-7731";
+  // dotenv never overrides the environment, so the .env cases clear both names there.
+  const unset = { BAMBU_TOKEN: undefined, BAMBU_PRINTER_ACCESS_TOKEN: undefined };
+  const cases = [
+    ["BAMBU_TOKEN in the environment", { BAMBU_TOKEN: code }, {}],
+    ["BAMBU_PRINTER_ACCESS_TOKEN in the environment", { ...unset, BAMBU_PRINTER_ACCESS_TOKEN: code }, {}],
+    ["BAMBU_TOKEN in .env", unset, { ".env": { text: `BAMBU_TOKEN=${code}\n`, mode: 0o600 } }],
+    ["BAMBU_PRINTER_ACCESS_TOKEN in .env", unset, { ".env": { text: `BAMBU_PRINTER_ACCESS_TOKEN=${code}\n`, mode: 0o600 } }],
+  ];
+  for (const [label, env, files] of cases) {
+    const { client } = await server(t, { ...NO_BRIDGE, ...env }, files);
+    const bundle = (await client.callTool({ name: "counterpart_diagnostics", arguments: {} })).structuredContent;
+    const printers = JSON.parse(bundle.files.find(file => file.name === "printers.json").content).printers;
+    assert.deepEqual(printers.map(p => p.accessCodeSet), [true], label);
+    assert.ok(!JSON.stringify(bundle).includes(code), `${label}: the code leaked`);
+  }
+  // A name this server does not read: false, a note that names it, and its value still redacted.
+  const { client } = await server(t, { ...NO_BRIDGE, ...unset, BAMBU_PRINTER_ACCESS_CODE: code });
+  const bundle = (await client.callTool({ name: "counterpart_diagnostics", arguments: {} })).structuredContent;
+  assert.deepEqual(JSON.parse(bundle.files.find(file => file.name === "printers.json").content).printers.map(p => p.accessCodeSet), [false]);
+  assert.ok(bundle.notes.some(note => /BAMBU_PRINTER_ACCESS_CODE is set, but this server reads the access code only from BAMBU_TOKEN/.test(note)), bundle.notes.join("\n"));
+  assert.ok(!JSON.stringify(bundle).includes(code), "the unread code leaked");
+});
 const ROUTE_ENV = { ...NO_BRIDGE, BAMBU_DEFAULT_CONNECTION_MODE: undefined, BAMBU_DEFAULT_CONNECTION_TYPE: undefined };
 const WITH_BRIDGE = { ...ROUTE_ENV, BAMBU_NETWORK_BRIDGE_COMMAND: "/usr/bin/true" };
 const route = async (client, args = {}) => JSON.parse((await client.callTool({ name: "counterpart_print_route", arguments: args })).content[0].text);
@@ -402,7 +431,7 @@ test("counterpart_print_route reads the route and changes it in the running serv
 test("counterpart_print_route without FULU's bridge: only Developer Mode can be chosen, and no .env is created", async t => {
   const { client, directory } = await server(t, { ...ROUTE_ENV, BAMBU_DEFAULT_CONNECTION_MODE: "lan_mqtt_ftps" });
   const read = await route(client);
-  assert.deepEqual([read.route, read.mode], ["developer", "lan_mqtt_ftps"]);
+  assert.deepEqual([read.route, read.mode, read.type], ["developer", "lan_mqtt_ftps", "lan"]);
   assert.deepEqual(read.choices, ["developer"]);
   assert.match(read.options.find(option => option.id === "cloud").reason, /BAMBU_NETWORK_BRIDGE_COMMAND/);
   for (const unavailable of ["cloud", "lan"]) {
@@ -416,11 +445,30 @@ test("counterpart_print_route without FULU's bridge: only Developer Mode can be 
   assert.equal(refused.isError, true);
 });
 
+test("H3C only offers direct LAN printing even with a bridge and native defaults", async t => {
+  for (const env of [
+    { ...WITH_BRIDGE, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" },
+    { ...WITH_BRIDGE, BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "", BAMBU_SERIAL: "32XTEST" },
+  ]) {
+    const { client } = await server(t, env);
+    assert.deepEqual((await route(client)).choices, ["developer"]);
+    for (const r of ["lan", "cloud"]) {
+      const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route: r } });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /H3C.*developer/);
+    }
+    assert.equal((await route(client, { route: "developer" })).mode, "lan_mqtt_ftps");
+  }
+});
+
 test("counterpart_print_route keeps an X2D native setup as its local network", async t => {
   const { client } = await server(t, { ...ROUTE_ENV, BAMBU_MODEL: "x2d", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" });
   const read = await route(client);
-  assert.deepEqual([read.route, read.mode], ["lan", "bambu_native"]);
+  assert.deepEqual([read.route, read.mode, read.type], ["lan", "bambu_native", "lan"]);
   assert.deepEqual(read.choices, ["lan", "developer"]);
+  if (process.platform === "darwin") {
+    assert.match(read.options.find(option => option.id === "lan").controls, /LAN Only and Developer Mode/);
+  }
   assert.equal((await route(client, { route: "lan" })).mode, "bambu_native");
 });
 
@@ -478,6 +526,20 @@ test("an AMS-HT tray is addressed by its unit id, as Bambu Studio's V1 parser do
   assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", material: "PETG-HF", color: "#112233" });
 });
 
+test("H3C progress follows the active dock through a colour change", () => {
+  const options = {serial: "32XTEST", model: "h3c"};
+  const ams = {tray_now: "8", ams: [{id: "32", tray: [
+    {id: "0", tray_type: "PLA", tray_color: "000000FF"},
+    {id: "8", tray_type: "PLA", tray_color: "FFFFFFFF"},
+  ]}]};
+  const raw = {gcode_state: "RUNNING", ams};
+  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", material: "PLA", color: "#FFFFFF"});
+  const current = snow => progress({...raw, device: {extruder: {state: 2, info: [{id: 0, snow}]}}}, options).activeFilament;
+  assert.deepEqual(current(8192), {slot: "28", material: "PLA", color: "#000000"});
+  assert.equal(current(0xffff), undefined);
+  assert.equal(current(8201), undefined);
+});
+
 test("V2 reports take the active extruder's packed temperature and loaded filament, with the legacy fallback", () => {
   const pack = (low, high) => (high * 65536) + low;
   const ams = { tray_now: "255", ams: [{ id: "0", tray: [{ id: "0" }, { id: "1", tray_type: "PLA", tray_color: "FF0000FF" }] }, { id: "1", tray: [{ id: "0" }, { id: "1" }, { id: "2", tray_type: "ABS", tray_color: "0000FFFF" }] }] };
@@ -527,6 +589,20 @@ test("an HMS or print_error code missing from the bundled tables uses the user's
   assert.equal(x1["0300_0D00_0002_0001"], "Generic text that the prefix table overrides");
   assert.match(x1["0E010001"], /has no description/);
 
+  // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under hms/local/.
+  fs.mkdirSync(path.join(directory, "hms", "cloud"), { recursive: true });
+  fs.mkdirSync(path.join(directory, "hms", "local"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "hms", "hms_en_22E.json"), table([{ ecode: "050002000003000E", intro: "Legacy P2S text" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "local", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Local P2S wifi error" }, { ecode: "050002000003000E", intro: "Local 2.9 P2S text" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "cloud", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Cloud P2S wifi error" }], []));
+  const p2sCloud = Object.fromEntries(progress({
+    gcode_state: "IDLE",
+    print_error: 0,
+    hms: [{ attr: 0x05000200, code: 0x0003000d }, { attr: 0x05000200, code: 0x0003000e }],
+  }, { serial: "22ETEST", model: "p2s" }).problems.map((problem) => [problem.code, problem.message]));
+  assert.equal(p2sCloud["0500_0200_0003_000D"], "Cloud P2S wifi error");
+  assert.equal(p2sCloud["0500_0200_0003_000E"], "Local 2.9 P2S text");
+
   process.env.BAMBU_STUDIO_CONFIG = "";
   assert.match(progress(raw).problems.find((problem) => problem.code === "0300_0D00_0002_0001").message, /has no description/);
 });
@@ -552,4 +628,109 @@ test('every XML part of counterpart and charm 3MF output parses with quoted attr
  const target=path.join(f.directory,'charm.3mf');
  const result=spawnSync(process.execPath,[new URL('../scripts/build-charm-3mf.mjs',import.meta.url).pathname,'--stl-a',a,'--stl-b',c,'--template',template,'--out',target],{encoding:'utf8'});
  assert.equal(result.status,0,result.stderr);await check(target);
+});
+
+test("counterpart_diagnostics returns this server's redacted bundle within max_bytes, and leaves the plug-in logs out", async t => {
+  const config = trackedMkdtempSync(path.join(os.tmpdir(), "diagnostics-config-"));
+  t.after(() => fs.rmSync(config, { recursive: true, force: true }));
+  const bridgeDir = path.join(config, "bambu-network");
+  fs.mkdirSync(path.join(bridgeDir, "log"), { recursive: true });
+  const access = "39af81c2";
+  fs.writeFileSync(path.join(bridgeDir, "control-trace.log"), [
+    JSON.stringify({ at: "2026-11-14T10:00:00Z", step: "send", command: "pause", code: 0 }),
+    `{"step":"connect","url":"mqtts://bblp:${access}@192.168.1.20:8883","password":"${access}"}`,
+    "Authorization: Bearer cloudtoken-abc123 for tester@example.com Cookie: sid=cookie-xyz",
+    JSON.stringify({ at: "2026-11-14T10:00:01Z", step: "delivered", command: "pause", heldMs: 120 }),
+  ].join("\n") + "\n");
+  fs.writeFileSync(path.join(bridgeDir, "log", "debug_network.log"), `plugin ticket=${"x".repeat(10)} api_key=pluginkey-77 serial 01PTESTSERIAL\n`.repeat(20_000));
+  const env = { ...NO_BRIDGE, BAMBU_TOKEN: access, BAMBU_NETWORK_CONFIG_DIR: bridgeDir, BAMBU_NATIVE_HOME: path.join(config, "native"), LAN_PASSWORD: "lanpass-4411", BAMBU_CLOUD_EMAIL: "owner@example.org" };
+  const { client, tools } = await server(t, env);
+  assert.deepEqual(tools.find(tool => tool.name === "counterpart_diagnostics")?.outputSchema, JSON.parse(JSON.stringify(DIAGNOSTICS_OUTPUT_SCHEMA)));
+  const info = await client.callTool({ name: "counterpart_printer_info", arguments: {} });
+  assert.equal(info.structuredContent.capabilities.diagnostics, true, "advertised in the counterpart/1 capabilities");
+
+  // A failed call with a secret argument: its error is recorded, the argument's value never returned.
+  const failed = await client.callTool({ name: "counterpart_make_3mf", arguments: { parts: [], bambu_token: "argsecret-5566" } });
+  assert.equal(failed.isError, true);
+
+  const maxBytes = 200_000;
+  const result = await client.callTool({ name: "counterpart_diagnostics", arguments: { max_bytes: maxBytes } });
+  assert.equal(result.isError, undefined, result.content?.[0]?.text);
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  const bundle = result.structuredContent;
+  const { name, version } = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.deepEqual([bundle.package, bundle.version], [name, version]);
+  const names = bundle.files.map(file => file.name);
+  assert.deepEqual(names, ["server.json", "printers.json", "settings.json", "slicer.json", "cad.json", "tool-errors.log", "server-stderr.log"]);
+  // Other programs write the plug-in and native helper logs, and they can hold secrets this server cannot recognise.
+  assert.ok(bundle.notes.some(note => /fulu\) and native helper logs are not included/.test(note)), bundle.notes.join("\n"));
+  assert.ok(names.every(file => !path.isAbsolute(file) && !file.split("/").includes("..")));
+  const size = bundle.files.reduce((sum, file) => sum + Buffer.byteLength(file.name) + Buffer.byteLength(file.content), 0) + bundle.notes.reduce((sum, note) => sum + Buffer.byteLength(note), 0);
+  assert.ok(size <= maxBytes, `${size} > ${maxBytes}`);
+  assert.equal(JSON.parse(bundle.files.find(file => file.name === "settings.json").content).BAMBU_TOKEN, "[set]");
+
+  const text = JSON.stringify(bundle);
+  for (const secret of [access, "cloudtoken-abc123", "tester@example.com", "cookie-xyz", "pluginkey-77", "lanpass-4411", "owner@example.org", "argsecret-5566", "printer-secret-never-returned"]) {
+    assert.ok(!text.includes(secret), `${secret} leaked`);
+  }
+  const printers = JSON.parse(bundle.files.find(file => file.name === "printers.json").content).printers;
+  assert.deepEqual(printers.map(p => [p.id, p.serial, p.model, p.accessCodeSet, p.firmware]), [["01PTESTSERIAL", "01PTESTSERIAL", "p1s", true, "unknown"]]);
+  assert.match(bundle.files.find(file => file.name === "tool-errors.log").content, /counterpart_make_3mf: /);
+
+  const other = await client.callTool({ name: "counterpart_diagnostics", arguments: { printer: "01POTHER" } });
+  assert.deepEqual(JSON.parse(other.structuredContent.files.find(file => file.name === "printers.json").content).printers, []);
+  assert.ok(other.structuredContent.notes.some(note => /No configured printer is 01POTHER/.test(note)));
+  const mine = await client.callTool({ name: "counterpart_diagnostics", arguments: { printer: "127.0.0.1" } });
+  assert.equal(JSON.parse(mine.structuredContent.files.find(file => file.name === "printers.json").content).printers.length, 1);
+
+  const tooBig = await client.callTool({ name: "counterpart_diagnostics", arguments: { max_bytes: 8_388_609 } });
+  assert.equal(tooBig.isError, true);
+});
+
+test("status-only identities cannot inherit the previous printer's capabilities (#892)", () => {
+  for (const [serial, model, name] of [["331TEST", "h2c", "P3C"], ["", "Bambu Lab P3C", "P3C"]]) {
+    const info = bambuPrinterInfo({server: {name: "test", version: "1"}, host: "127.0.0.1", serial, model, slicerType: "bambustudio"});
+    validate(PRINTER_INFO_OUTPUT_SCHEMA, info);
+    assert.equal(info.capabilities.camera, "none");
+    const {printer, capabilities: c} = info;
+    assert.equal(printer.displayName, "Bambu Lab " + name);
+    assert.equal(printer.model, name);
+    assert.deepEqual([c.print3mf, c.gcode, c.resume, c.pause, c.filaments], [false, false, false, false, "none"]);
+    assert.deepEqual([c.cancel, c.progress, c.layers], [true, true, true]);
+    assert.deepEqual(c.slicing, {supports: false, copies: false, orient: false});
+  }
+});
+
+test("counterpart_print_progress emits printAdvisory for authorization-control-active routes without polluting problems", () => {
+  const cloudX2d = { gcode_state: "IDLE", fun: "44029FD1B30F9CB7", fun2: "10000B7B77", cfg: "4810057DA99", home_flag: -1066969960 };
+  const devX2d = { gcode_state: "IDLE", fun: "40029FD1930F9CB7", cfg: "4D10457D299", home_flag: -1066969665 };
+
+  // macOS bambu_native + cloud X2D (fun bit 29 set) emits a clear pre-print advisory and leaves problems[] empty.
+  const macNative = progress(cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" });
+  assert.equal(macNative.state, "idle");
+  assert.deepEqual(macNative.problems, []);
+  assert.equal(macNative.printAdvisory?.code, "authorization-control-active");
+  assert.match(macNative.printAdvisory?.message ?? "", /result=-26/);
+  assert.match(macNative.printAdvisory?.message ?? "", /LAN Only Mode and Developer Mode/);
+  assert.match(macNative.printAdvisory?.message ?? "", /bambu_connect/);
+
+  // Direct LAN MQTT (lan_mqtt_ftps) + authorization control active emits an advisory on any OS.
+  const lanDirect = progress(cloudX2d, { serial: "01PTEST", model: "P1S", connectionMode: "lan_mqtt_ftps", platform: "linux" });
+  assert.deepEqual(lanDirect.problems, []);
+  assert.equal(lanDirect.printAdvisory?.code, "authorization-control-active");
+  assert.match(lanDirect.printAdvisory?.message ?? "", /direct LAN MQTT/);
+
+  // Developer Mode on (fun bit 29 clear), Linux native, FULU bridge, Bambu Connect, status-only (no mode), or missing fun emit no advisory.
+  for (const [label, raw, opts] of [
+    ["LAN+Dev X2D on macOS native", devX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" }],
+    ["cloud X2D on Linux native", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "linux" }],
+    ["cloud X2D on FULU bridge", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_network", platform: "darwin" }],
+    ["cloud X2D on Bambu Connect", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_connect", platform: "darwin" }],
+    ["cloud X2D with omitted connectionMode (status-only)", cloudX2d, { serial: "331TEST", model: "P3C", platform: "darwin" }],
+    ["missing fun bitfield", { gcode_state: "IDLE" }, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" }],
+  ]) {
+    const res = progress(raw, opts);
+    assert.equal(res.printAdvisory, undefined, label);
+    assert.equal(bambuPrintAdvisory(raw, opts), undefined, label);
+  }
 });

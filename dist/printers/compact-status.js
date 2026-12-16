@@ -75,5 +75,7 @@ export function compactPrinterStatus(status, fresh) {
         progress: { percent: number(raw.mc_percent, 0, 100), remaining_minutes: number(raw.mc_remaining_time), layer: integer(raw.layer_num), total_layers: integer(raw.total_layer_num) },
         temperatures: temps, slots, slots_truncated: slotCount > slots.length,
         errors: { print_error: integer(raw.print_error), hms, hms_truncated: Array.isArray(raw.hms) && raw.hms.length > 128 },
+        // A status read that failed says why, so the caller can fix the request (e.g. missing credentials).
+        ...(status?.connected !== true && typeof status?.error === 'string' ? { error: status.error.slice(0, 500) } : {}),
     };
 }

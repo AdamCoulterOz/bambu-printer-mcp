@@ -1,3 +1,4 @@
+import { DESIGN_PROMPTS_SCHEMA, type designPrompts } from "../design-guidance.js";
 import {PHYSICAL_EVIDENCE_SCHEMA,type PhysicalEvidence} from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -14,6 +15,7 @@ export const PROBLEM_SEVERITIES = ["fatal", "error", "warning", "info"] as const
 export type PrintState = typeof PRINT_STATES[number];
 export type ProblemSeverity = typeof PROBLEM_SEVERITIES[number];
 export type Problem = { code: string; severity: ProblemSeverity; message: string; url?: string };
+export type PrintAdvisory = { code: string; message: string };
 export type Temperature = { actual: number; target: number };
 export type PrintProgress = {
   physical?: PhysicalEvidence;
@@ -24,10 +26,12 @@ export type PrintProgress = {
   temps?: { nozzle?: Temperature; bed?: Temperature; chamber?: number };
   activeFilament?: { slot?: string; material?: string; color?: string };
   problems: Problem[];
+  printAdvisory?: PrintAdvisory;
 };
 export type PrinterInfo = {
   contract: typeof COUNTERPART_CONTRACT;
   server: { name: string; version: string };
+  designPrompts: ReturnType<typeof designPrompts>;
   /** displayName: the model with its maker ("Bambu Lab P1S"), shown as given; absent when the model is unknown. */
   printer: { kind: typeof PRINTER_KINDS[number]; model?: string; displayName?: string; serial?: string; host: string; name?: string };
   capabilities: {
@@ -35,10 +39,14 @@ export type PrinterInfo = {
     progress: boolean; layers: boolean;
     camera: "bambu-tcp" | "rtsp" | "http-snapshot" | "none";
     cameraStream?: boolean;
+    /** counterpart_diagnostics is here: this server hands over its own redacted diagnostics bundle. */
+    diagnostics?: boolean;
     filaments: "ams" | "single" | "none";
     pause: boolean; resume: boolean; cancel: boolean; print3mf: boolean; gcode: boolean;
     /** What slice_stl can apply with this server's slicer (the same field in mcp-3D-printer-server). */
     slicing?: { supports: boolean; copies: boolean; orient: boolean };
+    /** counterpart_part_meshes is here: one STL per printable part of any 3MF, with its filament's colour (#691, #845). */
+    partMeshes?: boolean;
   };
 };
 
@@ -52,6 +60,7 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
   type: "object" as const,
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
+    designPrompts: DESIGN_PROMPTS_SCHEMA,
     server: {
       type: "object",
       properties: { name: { type: "string" }, version: { type: "string" } },
@@ -77,6 +86,8 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
         layers: { type: "boolean" },
         camera: { type: "string", enum: ["bambu-tcp", "rtsp", "http-snapshot", "none"] },
         cameraStream: { type: "boolean" },
+        diagnostics: { type: "boolean", description: "counterpart_diagnostics is available." },
+        partMeshes: { type: "boolean", description: "counterpart_part_meshes is available." },
         filaments: { type: "string", enum: ["ams", "single", "none"] },
         pause: { type: "boolean" },
         resume: { type: "boolean" },
@@ -141,6 +152,15 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
         required: ["code", "severity", "message"],
       },
     },
+    printAdvisory: {
+      type: "object",
+      description: "Pre-print route or configuration warning derived from live printer status, kept separate from active print problems.",
+      properties: {
+        code: { type: "string" },
+        message: { type: "string" },
+      },
+      required: ["code", "message"],
+    },
   },
   required: ["contract", "observedAt", "state", "problems"],
 };
@@ -161,6 +181,7 @@ export const MAKE_3MF_OUTPUT_SCHEMA = {
           stl_path: { type: "string" },
           filament: { type: "integer", minimum: 1 },
           triangles: { type: "integer", minimum: 1 },
+          color: { type: "string", pattern: "^#[0-9A-F]{6}$" },
         },
         required: ["name", "stl_path", "filament", "triangles"],
       },

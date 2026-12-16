@@ -42,6 +42,7 @@ export const REMOTE_SCOPES = {
     blender_mcp_status: "read",
     counterpart_printer_info: "read",
     counterpart_self_check: "read",
+    counterpart_diagnostics: "read", // this server's own redacted logs; nothing reaches the printer
     counterpart_print_progress: "read",
     counterpart_print_record: "read",
     counterpart_print_assess: "control", // local evidence mutation, never a printer command
@@ -58,6 +59,7 @@ export const REMOTE_SCOPES = {
     slice_stl: "design",
     lay_flat: "design",
     counterpart_make_3mf: "design",
+    counterpart_part_meshes: "design",
     // control
     bambu_connect_import_file: "control",
     camera_stream_start: "control",
@@ -73,6 +75,7 @@ export const REMOTE_SCOPES = {
     set_fan_speed: "control",
     set_light: "control",
     set_ams_drying: "control",
+    set_ams_slot: "control",
     counterpart_print_route: "control",
     fusion_mcp_new_design: "control",
     fusion_mcp_export: "control",

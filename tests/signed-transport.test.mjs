@@ -119,7 +119,7 @@ test('MCP signed selection fails closed with incomplete configuration and reject
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'signed-controls-test-'));
   t.after(() => fs.rmSync(cwd, {recursive:true, force:true}));
   const server = new StdioClientTransport({command:process.execPath, args:[fileURLToPath(new URL('../dist/index.js', import.meta.url))], cwd,
-    env:{...process.env, BAMBU_SIGNED_CONTROLS:'true', BAMBU_SIGNING_DIR:'', BAMBU_SIGNING_DEVICE_CA_FILE:'', BAMBU_SIGNING_STATE_DIR:'', BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_PRINTER_HOST:'127.0.0.1', BAMBU_PRINTER_SERIAL:'TESTSERIAL', BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY', BAMBU_MODEL:'x2d'}, stderr:'pipe'});
+    env:{...process.env, BAMBU_SIGNED_CONTROLS:'true', BAMBU_SIGNING_DIR:'', BAMBU_SIGNING_DEVICE_CA_FILE:'', BAMBU_SIGNING_STATE_DIR:'', BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_PRINTER_HOST:'127.0.0.1', BAMBU_PRINTER_SERIAL:'20PTESTSERIAL', BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY', BAMBU_MODEL:'x2d'}, stderr:'pipe'});
   server.stderr?.on('data', () => {});
   const client = new Client({name:'signed-control-test',version:'1'});
   t.after(() => client.close());
@@ -199,7 +199,7 @@ test('MCP typed controls use the selected signed MQTT writer across subprocess b
   fs.writeFileSync(ca, 'independent test trust'); fs.writeFileSync(log,'');
   const loader = fileURLToPath(new URL('./signed-transport-loader.mjs', import.meta.url));
   const server = new StdioClientTransport({command:process.execPath, args:['--experimental-loader', loader, fileURLToPath(new URL('../dist/index.js', import.meta.url))], cwd,
-    env:{...process.env, SIGNED_TEST_LOG:log, BAMBU_SIGNED_CONTROLS:'true', BAMBU_SIGNING_DIR:cwd, BAMBU_SIGNING_DEVICE_CA_FILE:ca, BAMBU_SIGNING_STATE_DIR:cwd, BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_PRINTER_HOST:'127.0.0.1', BAMBU_PRINTER_SERIAL:'TESTSERIAL', BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY', BAMBU_MODEL:'p1s'},stderr:'pipe'});
+    env:{...process.env, SIGNED_TEST_LOG:log, SIGNED_TEST_STATUS:'1', BAMBU_SIGNED_CONTROLS:'true', BAMBU_SIGNING_DIR:cwd, BAMBU_SIGNING_DEVICE_CA_FILE:ca, BAMBU_SIGNING_STATE_DIR:cwd, BAMBU_SIGNED_WRITE_TRANSPORT:'local', BAMBU_PRINTER_HOST:'127.0.0.1', BAMBU_PRINTER_SERIAL:'01PTESTSERIAL', BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY', BAMBU_MODEL:'p1s'},stderr:'pipe'});
   server.stderr?.on('data',()=>{});
   const client = new Client({name:'signed-routing-test',version:'1'}); t.after(()=>client.close()); await client.connect(server);
   const calls = [
@@ -221,7 +221,7 @@ test('MCP typed controls use the selected signed MQTT writer across subprocess b
   assert.deepEqual(Object.keys(lights[0].value),['system']);
   assert.equal(lights[0].value.system.command,'ledctrl'); assert.equal(lights[0].value.system.led_node,'chamber_light'); assert.equal(lights[0].value.system.led_mode,'on');
   const readiness=await client.callTool({name:'get_agent_readiness',arguments:{}});assert.notEqual(readiness.isError,true);
-  assert.ok(entries.filter(e=>e.value).every(e=>e.topic==='device/TESTSERIAL/request' && e.opts.qos===1 && e.opts.retain===false));
+  assert.ok(entries.filter(e=>e.value).every(e=>e.topic==='device/01PTESTSERIAL/request' && e.opts.qos===1 && e.opts.retain===false));
 });
 
 test('checked project_file uses signed MQTT after upload and safety recheck', async t => {
@@ -303,7 +303,7 @@ test('X2D typed AMS-HT 128 drying reaches the signed route', async t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'signed-ams-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const ca=path.join(dir,'ca'),log=path.join(dir,'log');fs.writeFileSync(ca,'test trust');fs.writeFileSync(log,'');
   const loader=fileURLToPath(new URL('./signed-transport-loader.mjs',import.meta.url));
-  const transport=new StdioClientTransport({command:process.execPath,args:['--experimental-loader',loader,fileURLToPath(new URL('../dist/index.js',import.meta.url))],cwd:dir,env:{...process.env,SIGNED_TEST_LOG:log,BAMBU_SIGNED_CONTROLS:'true',BAMBU_SIGNING_DIR:dir,BAMBU_SIGNING_DEVICE_CA_FILE:ca,BAMBU_SIGNING_STATE_DIR:dir,BAMBU_SIGNED_WRITE_TRANSPORT:'local',BAMBU_PRINTER_HOST:'printer.invalid',BAMBU_PRINTER_SERIAL:'20PTESTSERIAL',BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY',BAMBU_MODEL:'x2d'},stderr:'pipe'});transport.stderr?.on('data',()=>{});
+  const transport=new StdioClientTransport({command:process.execPath,args:['--experimental-loader',loader,fileURLToPath(new URL('../dist/index.js',import.meta.url))],cwd:dir,env:{...process.env,SIGNED_TEST_LOG:log,SIGNED_TEST_STATUS:'1',BAMBU_SIGNED_CONTROLS:'true',BAMBU_SIGNING_DIR:dir,BAMBU_SIGNING_DEVICE_CA_FILE:ca,BAMBU_SIGNING_STATE_DIR:dir,BAMBU_SIGNED_WRITE_TRANSPORT:'local',BAMBU_PRINTER_HOST:'printer.invalid',BAMBU_PRINTER_SERIAL:'20PTESTSERIAL',BAMBU_PRINTER_ACCESS_TOKEN:'DUMMY',BAMBU_MODEL:'x2d'},stderr:'pipe'});transport.stderr?.on('data',()=>{});
   const client=new Client({name:'ams-test',version:'1'});t.after(()=>client.close());await client.connect(transport);
   const result=await client.callTool({name:'set_ams_drying',arguments:{action:'stop',ams_id:128}});assert.notEqual(result.isError,true,JSON.stringify(result));
   const sent=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.value?.signed);

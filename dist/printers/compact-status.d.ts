@@ -1,5 +1,6 @@
 /** Allowlisted monitoring data; missing telemetry stays null. Never use for print authorization. */
 export declare function compactPrinterStatus(status: any, fresh: boolean): {
+    error?: any;
     detail: string;
     connected: boolean;
     state: string | null;

@@ -1,6 +1,8 @@
+import { designPrompts } from "../design-guidance.js";
 import { CAD_CAPABILITY, cadEnabled } from "../cad/contracts.js";
 /** counterpart_printer_info for Bambu printers (PRD §8.4). Pure: no printer traffic. */
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "../printers/camera-models.js";
+import { statusOnlyPrinterName } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
@@ -22,15 +24,17 @@ export function bambuSliceCapabilities(slicerType) {
 /** The maker's own name for this model ("Bambu Lab P1S"), so a client shows it as given and composes nothing. */
 export const BAMBU_MAKER = "Bambu Lab";
 export function bambuPrinterInfo(options) {
-    const model = normalizeModel(options.model);
-    const named = model ? DISPLAY_NAMES.get(model) : undefined;
     const serial = options.serial?.trim();
+    const statusOnly = statusOnlyPrinterName(serial, options.model);
+    const model = statusOnly ? undefined : normalizeModel(options.model);
+    const named = statusOnly ?? (model ? DISPLAY_NAMES.get(model) : undefined);
     return {
         contract: COUNTERPART_CONTRACT,
         server: options.server,
+        designPrompts: designPrompts(cadEnabled()),
         printer: {
             kind: "bambu",
-            ...(model ? { model: named ?? model.toUpperCase() } : {}),
+            ...(named || model ? { model: named ?? model?.toUpperCase() } : {}),
             // Only a name Bambu gives the model; nothing is composed from another value.
             ...(named ? { displayName: `${BAMBU_MAKER} ${named}` } : {}),
             ...(serial ? { serial } : {}),
@@ -43,15 +47,17 @@ export function bambuPrinterInfo(options) {
             // camera_snapshot needs the model to choose its transport.
             camera: model && TCP_CAMERA_MODELS.has(model) ? "bambu-tcp" : model && RTSP_CAMERA_MODELS.has(model) ? "rtsp" : "none",
             cameraStream: !!model && (TCP_CAMERA_MODELS.has(model) || RTSP_CAMERA_MODELS.has(model)),
-            filaments: "ams",
-            pause: true,
-            resume: true,
+            diagnostics: true,
+            partMeshes: true,
+            filaments: statusOnly ? "none" : "ams",
+            pause: !statusOnly,
+            resume: !statusOnly,
             cancel: true,
-            print3mf: true,
+            print3mf: !statusOnly,
             // X2D jobs go through its native route; FTPS/remote-file G-code starts stay blocked there.
-            gcode: model !== "x2d",
+            gcode: !statusOnly && model !== "x2d" && model !== "h3c",
             // From the configured slicer backend, as slice_stl uses it (remote orca-slicer-api makes no copies).
-            slicing: bambuSliceCapabilities(options.slicerType),
+            slicing: statusOnly ? { supports: false, copies: false, orient: false } : bambuSliceCapabilities(options.slicerType),
         },
     };
 }

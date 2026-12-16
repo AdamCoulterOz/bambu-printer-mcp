@@ -25,9 +25,9 @@ function assertPatchedParser(packageRoot) {
     import { pathToFileURL } from "node:url";
     const require = createRequire(process.argv[1] + "/package.json");
     try {
-      assert.ok(require("semver").satisfies(require("mqtt/package.json").version, ">=5.16.1 <6"), "the server's own MQTT minimum must survive parent deduplication");
-      const { BambuClient, PrinterModel, GCodeFileCommand } = await import(pathToFileURL(require.resolve("bambu-node")));
-      for (const [prefix, model] of [["31B", "H2C"], ["094", "H2D"], ["093", "H2S"], ["239", "H2DPRO"], ["22E", "P2S"], ["039", "A1"], ["030", "A1M"]]) {
+      assert.ok(require("semver").satisfies(require("mqtt/package.json").version, ">=5.17.0 <6"), "the server's own MQTT minimum must survive parent deduplication");
+      const { BambuClient, PrinterModel, GCodeFileCommand, PushAllCommand, GetVersionCommand } = await import(pathToFileURL(require.resolve("bambu-node")));
+      for (const [prefix, model] of [["31B", "H2C"], ["32X", "H3C"], ["094", "H2D"], ["093", "H2S"], ["239", "H2DPRO"], ["22E", "P2S"], ["039", "A1"], ["030", "A1M"]]) {
         assert.equal(PrinterModel[model], model);
         const printer = new BambuClient({ host: "127.0.0.1", serialNumber: prefix + "TEST", accessToken: "test" });
         await printer.onMessage(JSON.stringify({ info: { command: "get_version", module: [{ name: "ota", sn: prefix + "TEST" }] } }), "test/report");
@@ -37,9 +37,11 @@ function assertPatchedParser(packageRoot) {
           assert.equal(printer.status, state);
         }
       }
-      let published;
-      await new GCodeFileCommand({ fileName: "test.gcode" }).invoke({ publish: async (payload) => { published = payload; } });
-      assert.equal(typeof published.print.sequence_id, "string");
+      for (const command of [new PushAllCommand(), new GetVersionCommand(), new GCodeFileCommand({ fileName: "test.gcode" })]) {
+        let published;
+        await command.invoke({ publish: async (payload) => { published = JSON.parse(JSON.stringify(payload)); } });
+        assert.match(Object.values(published)[0].sequence_id, /^[0-9]+$/, "installed commands must send string sequence IDs, including fresh safety requests");
+      }
       console.log("Installed parser and command patches verified without printer connections");
     } catch (error) { console.error(error.message); process.exitCode = 1; }
   `, packageRoot], { encoding: "utf8", timeout: 20_000 });

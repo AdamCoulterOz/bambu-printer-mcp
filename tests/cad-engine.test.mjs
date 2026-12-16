@@ -60,13 +60,100 @@ test("CAD confinement has no network or home mounts and refuses unsupported host
   const linux = await cadSandbox("linux", roots);
   assert.equal(linux.command, "bwrap");
   assert.ok(linux.args.includes("--unshare-all"));
-  // the sandbox's own root is read-only: only the job folder and /tmp take writes
-  assert.equal(linux.args[linux.args.indexOf("--remount-ro") + 1], "/");
-  assert.ok(linux.args.indexOf("--remount-ro") > linux.args.lastIndexOf("--bind"));
+  // /tmp is a separate mount. Both parents must be read-only after the
+  // runtime, the writable job and its read-only inputs have been bound.
+  const remounts = linux.args.flatMap((arg, index) =>
+    arg === "--remount-ro" ? [linux.args[index + 1]] : [],
+  );
+  assert.deepEqual(remounts, ["/", "/tmp"]);
+  const firstRemount = linux.args.indexOf("--remount-ro");
+  assert.ok(firstRemount > linux.args.lastIndexOf("--bind"));
+  assert.ok(firstRemount > linux.args.lastIndexOf("--ro-bind"));
   assert.ok(linux.args.includes("--die-with-parent"));
   assert.equal(linux.args.includes("/home"), false);
   await assert.rejects(cadSandbox("win32", roots), /confinement.*unavailable/i);
 });
+
+// Resolve paths synchronously, before any async work with the real sandbox.
+function temporaryDataDir(root) {
+  const previous = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, CAD_DATA_DIR: process.env.CAD_DATA_DIR };
+  try {
+    delete process.env.CAD_DATA_DIR;
+    process.env.XDG_DATA_HOME = root;
+    const data = new module.CadEngine({ outputRoots: [root] }).dataDir;
+    assert.equal(path.dirname(path.dirname(data)), root);
+    process.env.CAD_DATA_DIR = data;
+    delete process.env.XDG_DATA_HOME;
+    assert.equal(new module.CadEngine({ outputRoots: [root] }).dataDir, data);
+    return data;
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+for (const setup of [true, false]) {
+  const layout = setup ? "setup data under /tmp" : "a /tmp job with separate data";
+  test(`Linux CAD confines writes to the job with ${layout}`, {
+    skip: process.platform !== "linux" && "requires Linux bubblewrap",
+  }, async (t) => {
+    const { cadSandbox, runCadProcess } = await import("../dist/cad/process.js");
+    const python = "/usr/bin/python3";
+    if (!(await fs.access(python, fs.constants.X_OK).then(() => true, () => false)))
+      return t.skip("requires system Python 3");
+    async function workspace(parent) {
+      const dir = await fs.mkdtemp(path.join(parent, "cad-workspace-"));
+      t.after(() => fs.rm(dir, { recursive: true, force: true }));
+      return dir;
+    }
+    const root = await workspace("/tmp");
+    const data = setup ? temporaryDataDir(root) : await workspace("/var/tmp");
+    const job = setup ? path.join(data, "verify-job") : path.join(root, "run-job");
+    const scratch = path.join(job, "tmp");
+    const assets = path.join(data, "assets");
+    const source = path.join(job, "script.py");
+    const input = path.join(root, "input.stl");
+    for (const folder of [assets, scratch, path.join(data, "runtime"), path.join(data, "python")])
+      await fs.mkdir(folder, { recursive: true });
+    for (const file of [source, input]) await fs.writeFile(file, "original");
+    const sandbox = await cadSandbox("linux", {
+      data, job, assets, python, readonly: [source, input], inputs: [input],
+    });
+    const check = `
+from pathlib import Path
+import errno, sys, tempfile
+with tempfile.NamedTemporaryFile() as f:
+    assert Path(f.name).parent == Path.cwd() / "tmp"
+    f.write(b"scratch")
+Path("output").write_text("ok")
+for file in (Path("script.py"), Path(sys.argv[1])):
+    assert file.read_text() == "original"
+for file in (Path("../beside"), Path(sys.argv[2]), Path("script.py"), Path(sys.argv[1])):
+    try:
+        file.write_text("no")
+    except OSError as error:
+        assert error.errno == errno.EROFS, error
+    else:
+        raise AssertionError(f"{file} is writable")
+`;
+    try {
+      await runCadProcess(sandbox.command, [...sandbox.args, python, "-I", "-c", check, input, root + "-probe"], {
+        timeoutMs: 10_000,
+        env: { PATH: process.env.PATH, TMPDIR: scratch },
+      });
+    } catch (error) {
+      if (error.code === "ENOENT" ||
+          /bwrap: (Creating new namespace failed|No permissions to create new namespace|setting up uid map|(?:Can't mount proc|loopback: Failed RTM_NEWADDR).*Operation not permitted)/i.test(error.message))
+        return t.skip("bubblewrap or unprivileged user namespaces unavailable");
+      throw error;
+    }
+    assert.equal(await fs.readFile(path.join(job, "output"), "utf8"), "ok");
+    for (const file of [source, input]) assert.equal(await fs.readFile(file, "utf8"), "original");
+    await assert.rejects(fs.stat(path.join(job, "..", "beside")), { code: "ENOENT" });
+  });
+}
 
 test("CAD run refuses outputs outside configured roots and symlink escapes before execution", async (t) => {
   const { CadEngine } = await import("../dist/cad-engine.js");
@@ -268,10 +355,9 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const model = path.join(root, "model.stl");
   await fs.writeFile(model, "fixture");
-  let release, markEntered, running = 0, most = 0;
+  let release, entered, running = 0, most = 0;
+  const started = new Promise(resolve => (entered = resolve));
   const held = new Promise((resolve) => (release = resolve));
-  const entered = new Promise((resolve) => (markEntered = resolve));
-  t.after(() => release());
   const engine = new CadEngine({
     dataDir: path.join(root, "data"),
     outputRoots: [root],
@@ -279,7 +365,7 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
       platform: "linux",
       run: async () => {
         most = Math.max(most, ++running);
-        markEntered();
+        entered();
         await held;
         running--;
         return { stdout: JSON.stringify({ clear: true }) };
@@ -287,22 +373,20 @@ test("cad_check_fit waits for the engine like cad_run, and its own timeout ends 
     },
   });
   engine.status = async () => ({ configured: true, ready: true, python: "stub", build123d: "0.13.0", platform: "linux" });
-  // Hold one dispatched check before adding waiters, so the short deadline
-  // exercises the queue regardless of filesystem scheduling.
-  const first = engine.checkFit({ model, reference: model, timeout_ms: 10000 });
-  const checks = [first, ...[1, 2, 3].map(() => engine.checkFit({ model, reference: model, timeout_ms: 10000 }))];
-  const settled = Promise.allSettled(checks);
-  await entered;
+  // four at once, as a design worker sends them: none is refused
+  const checks = [1, 2, 3, 4].map(() => engine.checkFit({ model, reference: model, timeout_ms: 10000 }));
+  // Initial filesystem work may reorder callers: establish the held lock before
+  // asking a later call to time out while queued.
+  const completed = Promise.all(checks);
+  completed.catch(() => {}); // Observe failures even before the held call is released.
+  t.after(() => release());
+  await started;
   await assert.rejects(
     engine.checkFit({ model, reference: model, timeout_ms: 150 }),
     (e) => e.code === "cad-queue-timeout" && /fit check's timeout expired while waiting/.test(e.message),
   );
   release();
-  const outcomes = await settled;
-  for (const outcome of outcomes) {
-    if (outcome.status === "rejected") throw outcome.reason;
-  }
-  const results = outcomes.map((outcome) => outcome.value);
+  const results = await completed;
   assert.deepEqual(results.map((r) => r.clear), [true, true, true, true]);
   assert.equal(most, 1, "one operation at a time");
   assert.ok(results.some((r) => r.queue_wait_ms >= 100), JSON.stringify(results.map((r) => r.queue_wait_ms)));
@@ -524,6 +608,23 @@ test("a runtime that no longer matches requirements.lock still needs a real setu
   assert.equal(calls.length, 0, "nothing ran: a changed runtime is setup's job");
 });
 
+test("cancellation during smoke-test preparation leaves no proof or job, and a later call retries", async t => {
+  const { engine, root, calls } = await staleRuntime(t);
+  const controller = new AbortController();
+  const confined = engine.confined.bind(engine);
+  const cancel = t.mock.method(engine, "confined", (...args) => {
+    controller.abort(new Error("cancelled during preparation"));
+    return confined(...args);
+  });
+  await assert.rejects(engine.ensureReady(controller.signal), /cancelled during preparation/);
+  assert.equal(calls.length, 0, "do not dispatch a process after cancellation");
+  assert.equal((await engine.status()).ready, false);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
+  cancel.mock.restore();
+  assert.equal((await engine.ensureReady()).ready, true);
+  assert.deepEqual((await fs.readdir(root)).filter(name => name.startsWith("verify-")), []);
+});
+
 test("a failed automatic re-check is reported once and not retried on every status call (#609)", async (t) => {
   const { engine, calls } = await staleRuntime(t, { smokeOk: false });
   const status = await engine.ensureReady();
@@ -593,4 +694,124 @@ test("cad_check_fit's automatic re-check and its fit share one timeout_ms (#609)
   const fit = calls.find((c) => c.args.includes("fit"));
   assert.ok(fit, "the fit ran after the re-check");
   assert.ok(fit.options.timeoutMs <= 2000 - 150, `the fit was given ${fit.options.timeoutMs} ms of a 2000 ms call after a 180 ms re-check`);
+});
+
+test("final is recorded only when the engine finds the design ready; the designer's word alone no longer selects it (scan-to-make #608)", async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-final-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let verdict;
+  const system = {
+    platform: "linux",
+    run: async (file, args) => {
+      if (args[0] === "venv") {
+        await fs.mkdir(path.join(root, "runtime", "bin"), { recursive: true });
+        await fs.writeFile(path.join(root, "runtime", "bin", "python"), "stub");
+      }
+      if (args.includes("smoke"))
+        return { stdout: JSON.stringify({ build123d: "0.13.0", watertight: true, manifold: true, step_valid: true, solid_count: 1 }) };
+      if (args.includes("parameters")) return { stdout: "{}" };
+      if (args.includes("build")) {
+        const q = JSON.parse(await fs.readFile(args.at(-1), "utf8"));
+        for (const ext of ["stl", "step"]) await fs.writeFile(path.join(q.output, `${q.name}.${ext}`), ext);
+        return { stdout: "" };
+      }
+      if (args.includes("inspect"))
+        return { stdout: JSON.stringify({ valid: true, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {}, ...verdict }) };
+      return { stdout: "" };
+    },
+  };
+  const engine = new CadEngine({ dataDir: root, outputRoots: [root], system });
+  await engine.setup({ install: true });
+  const run = (name) => engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name, final: true });
+  verdict = { ready: false, purpose: { blocked: ["Model the dash as world:dash in use(): a solid slab where it really is, touching the part where it is taped, so the tape mount can be checked."] } };
+  const refused = await run("refused");
+  assert.equal(refused.final, false);
+  assert.equal(refused.final_requested, true);
+  assert.deepEqual(refused.final_refused, verdict.purpose.blocked);
+  // the refusal is the next step, in the place the worker reads after every run
+  assert.equal(refused.next, `Not selected as final, so it is not yet the model. To make it final: ${verdict.purpose.blocked[0]} Then run again with final: true. Read renders.perspective and renders.use first.`);
+  const receipt = JSON.parse(await fs.readFile(refused.result_manifest, "utf8"));
+  assert.equal(receipt.final, false, "the app collects only final runs, so it never takes this one as the model");
+  verdict = { ready: true, purpose: { blocked: [] } };
+  const ready = await run("ready");
+  assert.equal(ready.final, true);
+  assert.equal(ready.final_refused, undefined);
+  verdict = {};                                  // mesh mode and 3MF projects carry no verdict: today's path
+  assert.equal((await run("mesh")).final, true);
+});
+
+test("every receipt says whether the run is the design or a check, and every valid run that is not final says why (scan-to-make #790)", async (t) => {
+  const { CadEngine } = await import("../dist/cad-engine.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cad-role-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let verdict = {}, valid = true;
+  const requests = [];
+  const system = {
+    platform: "linux",
+    run: async (file, args) => {
+      if (args[0] === "venv") {
+        await fs.mkdir(path.join(root, "runtime", "bin"), { recursive: true });
+        await fs.writeFile(path.join(root, "runtime", "bin", "python"), "stub");
+      }
+      if (args.includes("smoke"))
+        return { stdout: JSON.stringify({ build123d: "0.13.0", watertight: true, manifold: true, step_valid: true, solid_count: 1 }) };
+      if (args.includes("parameters")) return { stdout: "{}" };
+      if (args.includes("build")) {
+        const q = JSON.parse(await fs.readFile(args.at(-1), "utf8"));
+        requests.push(q);
+        for (const ext of ["stl", "step"]) await fs.writeFile(path.join(q.output, `${q.name}.${ext}`), ext);
+        return { stdout: "" };
+      }
+      if (args.includes("inspect"))
+        return { stdout: JSON.stringify({ valid, bounds_mm: [[0, 0, 0], [1, 1, 1]], solid_count: 1, checks: {}, renders: {}, ...verdict }) };
+      return { stdout: "" };
+    },
+  };
+  const engine = new CadEngine({ dataDir: root, outputRoots: [root], system });
+  await engine.setup({ install: true });
+  const run = async (name, extra = {}) => {
+    const result = await engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name, ...extra });
+    return { result, receipt: JSON.parse(await fs.readFile(result.result_manifest, "utf8")) };
+  };
+  // absent means design, and the receipt says so
+  verdict = { ready: true, purpose: { blocked: [] } };
+  const design = await run("design", { final: true });
+  assert.equal(design.receipt.role, "design");
+  assert.equal(design.receipt.final, true);
+  assert.equal(design.receipt.draft_reasons, undefined, "a final run is not a draft");
+  // a ready run the designer did not select
+  const unselected = await run("unselected");
+  assert.equal(unselected.receipt.role, "design");
+  assert.deepEqual(unselected.receipt.draft_reasons, ["The designer didn't mark this run final."]);
+  assert.deepEqual(unselected.result.draft_reasons, unselected.receipt.draft_reasons);
+  // a run refused as final: its reasons, in plain sentences; final_refused stays as it was
+  verdict = { ready: false, purpose: { blocked: ["Turn the phone toward the user: its face is 35 deg off the line to their eye (allowed 25)."] } };
+  const refused = await run("refused", { final: true });
+  assert.deepEqual(refused.receipt.final_refused, verdict.purpose.blocked);
+  assert.deepEqual(refused.receipt.draft_reasons, [
+    "It isn't ready, so the engine didn't mark it final.",
+    "Turn the phone toward the user: its face is 35 deg off the line to their eye (allowed 25).",
+  ]);
+  // not ready and not asked for: both reasons
+  const unready = await run("unready");
+  assert.deepEqual(unready.receipt.draft_reasons, [
+    "The designer didn't mark this run final.",
+    "Turn the phone toward the user: its face is 35 deg off the line to their eye (allowed 25).",
+  ]);
+  // a check part or reference export: never the design, never final, and the build is told so
+  verdict = {};
+  const check = await run("chk_cradle_seated", { role: "check", final: true });
+  assert.equal(check.receipt.role, "check");
+  assert.equal(check.receipt.final, false);
+  assert.deepEqual(check.receipt.final_refused, ["A check run is never the design: run the design itself with role \"design\" to mark it final."]);
+  assert.deepEqual(check.receipt.draft_reasons, ["This is a check part or reference export, not the design."]);
+  assert.equal(requests.at(-1).role, "check");
+  // an invalid run is never a draft, so it gets no reasons
+  valid = false; verdict = { ready: false, purpose: { blocked: ["x."] } };
+  const broken = await run("broken");
+  assert.equal(broken.receipt.draft_reasons, undefined);
+  assert.equal(broken.receipt.role, "design");
+  // only design or check
+  await assert.rejects(engine.run({ script: "P={}\ndef build(): pass", output_dir: root, name: "bad", role: "draft" }), /role must be "design" or "check"/);
 });

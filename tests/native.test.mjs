@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { UNPINNED_PLUGIN_ENV, createFakeNativeHome } from "./fixtures/native-home.mjs";
 
@@ -17,7 +17,7 @@ const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href
 
 // Exercise platform dispatch on every CI OS. Only the OS selector and transport
 // boundaries are mocked; file inspection, AMS validation and preflight are real.
-async function server(t, { platform = "darwin", model = "x2d", state = "IDLE", gcode = "G1 X0 Y0\n", decline = false, helperDelay = 0, ignoreTerm = false, dispatchState, dispatchError, installedHelper = true, installedPlugin = true, tunnelLibrary = true, arch = "x64", unpinnedOptIn = true, helperFails = false, crashAfterDispatch = false, mqttFails = false, mqttHangs = false, mqttDelay = 0, mqttFirstConnectionOffline = false, hms = [], storage = {}, dispatchStorage, env = {}, printer = "x2d", resumeAfterPrint = false, safetyConnectionFailAt = 0, signedInternal = false, missingNozzleMapping = false } = {}) {
+async function server(t, { platform = "darwin", model = "x2d", state = "IDLE", gcode = "G1 X0 Y0\n", decline = false, helperDelay = 0, ignoreTerm = false, dispatchState, dispatchError, installedHelper = true, installedPlugin = true, tunnelLibrary = true, arch = "x64", unpinnedOptIn = true, helperFails = false, crashAfterDispatch = false, printResult = 0, mqttFails = false, mqttHangs = false, mqttDelay = 0, mqttFirstConnectionOffline = false, hms = [], storage = {}, dispatchStorage, env = {}, printer = "x2d", resumeAfterPrint = false, safetyConnectionFailAt = 0, signedInternal = false, missingNozzleMapping = false } = {}) {
   // The printer the plate is sliced for and the fresh report describes; model only sets BAMBU_MODEL.
   const x1c = printer === "x1c";
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-test-"));
@@ -61,7 +61,8 @@ if (['--print-authorized', '--command-authorized'].includes(process.argv[2])) {
   appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({kind:'dispatched'}) + '\\n');
   if (${crashAfterDispatch} && process.argv[2] === '--print-authorized') process.exit(1);
 }
-console.log('native_print result=0');
+console.log('native_print result=' + ${printResult});
+if (${printResult} !== 0) process.exit(20);
 `, { mode: 0o755 });
   const zip = new JSZip();
   zip.file("3D/3dmodel.model", '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>');
@@ -385,7 +386,7 @@ for (const [label, options, message] of [
   ["a missing plug-in", { installedPlugin: false }, /networking plug-in is not installed.*bambu-printer-mcp-native-setup/],
   ["an arm64 host", { arch: "arm64" }, /requires macOS or x86-64 Linux/],
   ["a missing tunnel library", { tunnelLibrary: false }, /libBambuSource\.so is missing beside/],
-  ["an unpinned plug-in", { unpinnedOptIn: false }, /is not the pinned Bambu plug-in 02\.09\.01\.54/],
+  ["an unpinned plug-in", { unpinnedOptIn: false }, /is not the pinned Bambu plug-in 02\.09\.02\.50/],
 ]) {
   test(`Linux X2D print with ${label} fails before touching the printer`, async t => {
     const s = await server(t, { platform: "linux", model: "", ...options });
@@ -1173,4 +1174,33 @@ test('remote upload returns typed unknown receipt without retry',async t=>{
  const s=await server(t,{signedInternal:true,env:{SIGNED_CLOUD_TEST:'1',SIGNED_TEST_REMOTE_UNKNOWN:'1',BAMBU_TUTK_ENABLED:'true',BAMBU_HANDY_OS_VERSION:'14',BAMBU_TUTK_OPERATION_LOCK_FILE:'/configured/lock',BAMBU_ARTIFACT_DIR:root,BAMBU_ARTIFACT_GROUP_GID:String(process.getgid())}});
  const w=await s.client.callTool({name:'workspace_create',arguments:{}}),workspace_id=w.structuredContent.workspace_id;const f=await s.client.callTool({name:'remote_download_file',arguments:{workspace_id,path:'/clip.mp4',filename:'clip.mp4'}}),artifact=JSON.parse(f.content[0].text);
  const result=await s.client.callTool({name:'remote_upload_file',arguments:{workspace_id,artifact_id:artifact.artifact_id,storage:'emmc',allow_history_rotation:true}});const receipt=JSON.parse(result.content[0].text).receipt;assert.equal(receipt.status,'unknown');assert.equal(receipt.retryable,false);assert.equal((await s.events()).filter(e=>e.kind==='remote'&&e.operation.operation==='upload').length,1);
+});
+
+test('native helper result=-26 returns structured printer-command-rejected refusal through print_3mf', async t => {
+  const peer = await server(t, { printResult: -26 });
+  const sent = await peer.print({ connection_mode: 'bambu_native', ams_slots: [0] });
+  assert.equal(sent.isError, true);
+  assert.equal(sent.structuredContent.code, 'printer-command-rejected');
+  assert.equal(sent.structuredContent.printOutcome, 'rejected');
+  assert.match(sent.content[0].text, /BAMBU_NETWORK_SIGNED_ERROR/);
+  assert.match(sent.content[0].text, /LAN Only Mode and Developer Mode/);
+  assert.match(sent.content[0].text, /bambu_connect/);
+});
+
+test('native helper non-signed print failure (-4030) stays uncertain through print_3mf', async t => {
+  const peer = await server(t, { printResult: -4030 });
+  const sent = await peer.print({ connection_mode: 'bambu_native', ams_slots: [0] });
+  assert.equal(sent.isError, true);
+  assert.equal(sent.structuredContent.code, undefined);
+  assert.equal(sent.structuredContent.printOutcome, 'unknown');
+  assert.match(sent.content[0].text, /native_print result=-4030/);
+});
+
+test("a replacement monitor with a stale X2D setting keeps stop and heater-off on MQTT", async t => {
+  const s = await server(t, {platform:"darwin", env:{ BAMBU_PRINTER_SERIAL:"331TEST", BAMBU_MODEL:"x2d" }});
+  for (const [name,args] of [["cancel_print", {}], ["set_temperature", {component:"bed", temperature:0}]]) {
+    const result = await s.client.callTool({name, arguments:{...args, connection_mode:"bambu_native"}});
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+  }
+  assert.deepEqual((await s.events()).map(event => event.kind), ["mqtt","mqtt"]);
 });

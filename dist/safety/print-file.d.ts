@@ -17,6 +17,8 @@ export interface PrintFileInspection {
     filamentNozzleIndices?: number[];
     /** Zero-based firmware nozzles the plate prints with (those of its used filaments), when every used filament is bound to one. */
     printedNozzleIndices?: number[];
+    /** H3C plate-local hotend groups, independent of its single extruder and physical rack addresses. */
+    filamentNozzleGroups?: number[];
     /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
     projectFilaments?: ProjectFilament[];
 }
